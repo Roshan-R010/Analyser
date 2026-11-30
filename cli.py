@@ -61,6 +61,8 @@ def describe(ls: LoadedStatement) -> None:
               f"out {inr(sum((t.debit for t in tx), ZERO))}  closing {inr(tx[-1].balance)}")
     if check.ok:
         print(f"     balance check PASSED ({check.rows_checked} rows)")
+        if ls.second_reading:
+            print(f"     needed a second reading method: {ls.second_reading}")
     else:
         print("     balance check FAILED: " + ("SUSPICIOUS, it goes into the report marked as such"
                                                  if ls.reportable else "layout not supported yet, left out"))

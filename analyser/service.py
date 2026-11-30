@@ -62,8 +62,10 @@ def read_file(path: str | Path, password: str | None = None) -> FileOutcome:
     to_check = f" Pages to check by hand: {pages}." if pages else ""
     if loaded.supported:
         bank = st.bank.upper() if st.bank != "unknown" else "unrecognised bank"
+        note = (f" It took a second reading method ({loaded.second_reading}), so check names and a few entries."
+                if loaded.second_reading else "")
         return FileOutcome(OK, path.name, f"{bank} · {st.period_from:%d %b %Y} to {st.period_to:%d %b %Y} · "
-                                          f"{len(st.transactions)} entries, every balance adds up.", loaded)
+                                          f"{len(st.transactions)} entries, every balance adds up." + note, loaded)
     if loaded.suspicious:
         return FileOutcome(SUSPICIOUS, path.name,
                            "The balances in this statement do not add up, so it will be marked SUSPICIOUS in the "

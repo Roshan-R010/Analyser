@@ -8,7 +8,8 @@ Front doors (command line now, website and WhatsApp later) only call these.
 from __future__ import annotations
 
 import io
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from itertools import combinations
 from pathlib import Path
 
 from analyser.detect import UNKNOWN, detect_bank, header_text
@@ -18,7 +19,7 @@ from analyser.profiles import load_profiles
 from analyser.readers.generic import ReaderOptions, read_statement
 from analyser.readers.parallel import page_geometries
 from analyser.unlock import open_statement
-from analyser.verify import VerifyResult, verify
+from analyser.verify import VerifyResult, printed_checks, verify
 
 FIRST_PAGE_DPI = 110
 MAX_SUSPECT_BREAKS = 5  # a known layout with more broken rows than this (and 20% of rows) is a misread
@@ -30,6 +31,7 @@ class LoadedStatement:
     check: VerifyResult
     file_name: str = ""
     first_page_png: bytes = field(default=b"", repr=False)  # picture of page 1 for the report
+    second_reading: str = ""  # the other method(s) it took to make it add up; "" = read normally
 
     @property
     def supported(self) -> bool:
@@ -51,6 +53,42 @@ class LoadedStatement:
     @property
     def suspicious(self) -> bool:
         return self.reportable and not self.check.ok
+
+
+# Other ways of reading a page, tried when a statement does not add up: (what to call it, setting, value).
+# None of them touches a figure; they only change how the text on the page is put together.
+SECOND_METHODS = (
+    ("overlapping text kept apart", "use_text_flow", True),
+    ("spilled text put back", "description_spills", True),
+    ("tighter line spacing", "y_tolerance", 1.5),
+)
+
+
+def second_reading(first: Statement, options: ReaderOptions, read) -> tuple[Statement, VerifyResult, str] | None:
+    """Read again with each other method, then with several together. `read(options)` gives a Statement.
+    Returns (statement, check, methods used) for the first reading that can be trusted, else None."""
+    useful = [m for m in SECOND_METHODS
+              if (getattr(options, m[1]) > m[2] if m[1] == "y_tolerance" else getattr(options, m[1]) != m[2])]
+    for size in range(1, len(useful) + 1):
+        for methods in combinations(useful, size):
+            try:
+                st = read(replace(options, **{setting: value for _, setting, value in methods}))
+            except Exception:  # a method that cannot cope with this layout is simply not the answer
+                continue
+            check = verify(st)
+            if _trusted(st, check, first):
+                return st, check, ", ".join(name for name, _, _ in methods)
+    return None
+
+
+def _trusted(st: Statement, check: VerifyResult, first: Statement) -> bool:
+    """Everything adds up, and not because something was left out: no row skipped, no fewer entries,
+    and every printed figure the first reading compared is still compared."""
+    return (check.ok
+            and len(st.transactions) >= len(first.transactions)
+            and not any("skipped" in w or "unreadable" in w for w in st.warnings)
+            and set(printed_checks(first)) <= set(printed_checks(st))
+            and st.merged_sections >= first.merged_sections)
 
 
 def covering_period(printed_from, printed_to, transactions):
@@ -79,9 +117,18 @@ def load_statement(path: str | Path, password: str | None = None, statement_no: 
         bank = detect_bank(pdf).bank
         raw = profiles[bank].raw if bank != UNKNOWN else None
         options = ReaderOptions.from_profile(raw)
-        geometries = page_geometries(path, password, len(pdf.pages),
-                                     options.y_tolerance, options.use_text_flow)
-        st = read_statement(pdf, bank, options, statement_no=statement_no, geometries=geometries)
+        layouts: dict = {}  # page layouts by the settings that change them, so each is worked out once
+
+        def read(opt: ReaderOptions) -> Statement:
+            key = (opt.y_tolerance, opt.use_text_flow)
+            if key not in layouts:
+                layouts[key] = page_geometries(path, password, len(pdf.pages), *key)
+            return read_statement(pdf, bank, opt, statement_no=statement_no, geometries=layouts[key])
+
+        st = read(options)
+        check, how = verify(st), ""
+        if not check.ok and (again := second_reading(st, options, read)):
+            st, check, how = again
         details = read_details(header_text(pdf.pages[0].extract_text() or ""), raw)
         picture = _page_png(pdf.pages[0]) if with_picture else b""
     st.account_holder = details.holder
@@ -91,4 +138,5 @@ def load_statement(path: str | Path, password: str | None = None, statement_no: 
     st.period_to = details.period_to or st.period_to
     if st.merged_sections > 1:
         st.period_from, st.period_to = covering_period(st.period_from, st.period_to, st.transactions)
-    return LoadedStatement(statement=st, check=verify(st), file_name=Path(path).name, first_page_png=picture)
+    return LoadedStatement(statement=st, check=check, file_name=Path(path).name, first_page_png=picture,
+                           second_reading=how)

@@ -64,6 +64,11 @@
   <div><div class="label">Statements</div><div class="mid">{{ r.statements|length }}</div></div>
 </div>
 
+{% for s in r.statements if s.second_reading %}
+<p class="note">Statement {{ s.statement.statement_no }} added up only with a second reading method ({{ s.second_reading }}).
+No figure was changed. Compare names and a few entries with the original.</p>
+{% endfor %}
+
 {% if suspicion_page.blocks %}
 <h2 class="sec">Where it does not add up</h2>
 {{ block_table(suspicion_page.cols, suspicion_page.blocks) }}
