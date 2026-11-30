@@ -13,6 +13,7 @@ from decimal import Decimal
 
 from analyser.enrich.modes import CHARGES, RETURN
 from analyser.model import ZERO, PrintedReturn, Transaction
+from analyser.readers.parse import parse_date
 
 FUNDS, TECHNICAL, UNKNOWN = "Funds", "Technical", "Unknown"
 ISSUED, DEPOSITED = "Issued by borrower", "Deposited by borrower"
@@ -24,6 +25,7 @@ GST_LINE = re.compile(r"^\s*gst\b|\bgst\s*@", re.I)
 OUTWARD = re.compile(r"\bo/w\b|outward", re.I)  # cheque the borrower deposited
 INWARD = re.compile(r"\bi/w\b|\biw\b|inward", re.I)  # cheque the borrower issued
 CHARGE_MONTH = re.compile(r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s\-']*(\d{2,4})", re.I)
+CHARGE_DAY = re.compile(r"\b(\d{1,2}-[A-Za-z]{3}-\d{4})\b")  # "Chq Return Chrgs for 08-Oct-2026"
 _MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 
 # (pattern, readable reason, kind)
@@ -155,6 +157,12 @@ def _add_printed(bounces: list[Bounce], printed: list[PrintedReturn], transactio
 def _find_original(transactions: list[Transaction], i: int, b: Bounce) -> Transaction | None:
     """The payment that bounced: same amount, opposite side, shortly before."""
     t = transactions[i]
+    # The same cheque on the same day, printed before or after its return (Yes Bank prints it after)
+    if b.cheque_no:
+        for o in transactions:
+            if (o.date == t.date and o.mode != RETURN and o.cheque_no == b.cheque_no
+                    and (o.debit if b.direction == ISSUED else o.credit) == b.amount):
+                return o
     best = None
     for j in range(i - 1, -1, -1):
         o = transactions[j]
@@ -186,6 +194,11 @@ def _attach_charges(transactions: list[Transaction], bounces: list[Bounce]) -> N
             continue
         # 1. Same cheque number
         target = next((b for b in bounces if c.cheque_no and b.cheque_no == c.cheque_no), None)
+        # ... or the charge names the day of the return
+        day = CHARGE_DAY.search(c.description)
+        if target is None and day:
+            returned = parse_date(day.group(1))
+            target = next((b for b in bounces if b.date == returned and not b.charges), None)
         # 2. The charge names a month ("Chq rtn chg Jan-26")
         named = _charge_month(c.description)
         if target is None and named:

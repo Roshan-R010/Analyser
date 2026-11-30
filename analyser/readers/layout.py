@@ -181,6 +181,11 @@ def find_table(geo: PageGeometry, extra_rules: list[tuple[str, str]] | None = No
             gap = nxt.top - heading_lines[-1].top
             if gap > HEADER_SECOND_LINE or re.search(r"\d", nxt.text):
                 break
+            # A ruled line closes the heading: what is below it is the first entry (Yes Bank), even
+            # when it sits close and has no digits
+            if (is_heading_line(" ".join(ln.text for ln in heading_lines))
+                    and _ruled_between(geo.h_rules, heading_lines[-1], nxt)):
+                break
             heading_lines.append(nxt)
         # A short line just above the heading can belong to it ("Cheque" over "/Reference No")
         above = geo.lines[i - 1] if i > 0 else None
@@ -191,6 +196,10 @@ def find_table(geo: PageGeometry, extra_rules: list[tuple[str, str]] | None = No
         if table:
             return table
     return None
+
+
+def _ruled_between(rules: list[float], above: Line, below: Line) -> bool:
+    return any(above.bottom - 1 <= y <= below.top + 1 for y in rules)
 
 
 def _stray_heading_groups(words: list[Word], groups: list[list[Word]]) -> list[list[Word]]:

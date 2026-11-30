@@ -50,7 +50,12 @@ class ReaderOptions:
     #   " "    always with a space (default)
     #   "auto" no space when a line runs to the column's right edge (word was cut),
     #          a space otherwise. For banks with narrow, hard-wrapped columns.
+    #   "hyphen" no space only after a hyphen: lines wrap between words and after hyphens
     description_join: str = " "
+    # A page can start with the rest of the last entry's description (no date, its own ruled band)
+    rows_split_across_pages: bool = False
+    # Entries posted together all print the balance after the last of them (see verify)
+    grouped_balance: bool = False
     extra_columns: list[tuple[str, str]] = field(default_factory=list)  # (heading regex, field)
     # Bank-specific printed totals: a regex with named groups "debit" and "credit"
     totals_pattern: str = ""
@@ -79,7 +84,9 @@ class ReaderOptions:
                    description_spills=bool(cfg.get("description_spills", False)), y_tolerance=cfg.get("y_tolerance", 3),
                    fold_into_description=tuple(cfg.get("fold_into_description") or ()),
                    short_ref_is_cheque=bool(cfg.get("short_ref_is_cheque", False)),
-                   use_text_flow=bool(cfg.get("use_text_flow", False)))
+                   use_text_flow=bool(cfg.get("use_text_flow", False)),
+                   rows_split_across_pages=bool(cfg.get("rows_split_across_pages", False)),
+                   grouped_balance=bool(cfg.get("grouped_balance", False)))
 
 
 @dataclass
@@ -101,7 +108,8 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
                    statement_no: int = 0, geometries: list[PageGeometry] | None = None) -> Statement:
     """geometries: the pages' layouts if already read (see parallel.py); otherwise read here."""
     options = options or ReaderOptions()
-    st = Statement(bank=bank, page_count=len(pdf.pages), statement_no=statement_no)
+    st = Statement(bank=bank, page_count=len(pdf.pages), statement_no=statement_no,
+                   grouped_balance=options.grouped_balance)
     table: Table | None = None
     rows: list[RawRow] = []
     page_texts: list[str] = []
@@ -120,6 +128,8 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
             continue  # no table seen yet (cover page, summary page)
         else:
             start_y = 0.0
+        if options.rows_split_across_pages and rows and rows[-1].page_no == page_no - 1:
+            _add_carried_over(geo, table, start_y, rows[-1])
         rows.extend(_page_rows(geo, table, start_y, page_no, options.description_spills))
 
     if table is None:
@@ -209,6 +219,23 @@ def _page_rows(geo: PageGeometry, table: Table, start_y: float, page_no: int,
     return rows
 
 
+def _add_carried_over(geo: PageGeometry, table: Table, start_y: float, last: RawRow) -> None:
+    """Description lines at the top of a page that finish the previous page's last entry: they sit in
+    a ruled band of their own, hold no date and nothing outside the description column."""
+    lines = [ln for ln in geo.lines if ln.top > start_y]
+    if not lines:
+        return
+    end = next((y for y in geo.h_rules if y >= lines[0].bottom - 1), None)
+    if end is None:
+        return
+    band = [ln for ln in lines if ln.bottom <= end + 1]
+    if any(_is_anchor(ln.words, table) or any(_field_of(w, table, False) != "description" for w in ln.words)
+           for ln in band):
+        return
+    last.cells.setdefault("description", []).extend(
+        CellLine(ln.text, ln.words[0].x0, ln.words[-1].x1) for ln in band)
+
+
 def _groups_by_rules(lines: list[Line], anchors: list[Line], rules: list[float]) -> list[list[Line]] | None:
     """Rows = spaces between horizontal ruled lines. None if the rules don't fit."""
     if len(rules) < 2:
@@ -250,6 +277,12 @@ WRAP_SLACK = 8.0  # a line ending this close to the column's text edge was cut m
 
 def _cell(row: RawRow, fld: str, join: str = " ") -> str:
     lines = row.cells.get(fld, [])
+    if join == "hyphen":
+        out = ""
+        for ln in lines:
+            cut = out.endswith("-") and not out.endswith(" -")
+            out += ln.text if cut or not out else " " + ln.text
+        return out.strip()
     if join != "auto" or len(lines) < 2:
         return (" " if join == "auto" else join).join(ln.text for ln in lines).strip()
     # Text sits inside the column with the same padding on both sides
@@ -337,6 +370,8 @@ def _read_printed_totals(pdf, st: Statement, options: ReaderOptions) -> None:
     last = next((t for t in tail_pages if re.search(wanted, t, re.I)), tail_pages[0])
     if options.totals_pattern:
         m = re.search(options.totals_pattern, last, re.I) or re.search(options.totals_pattern, first, re.I)
+        if m and m.groupdict().get("opening"):  # printed with the totals, at the end of the statement
+            st.opening_balance = st.printed_opening = _money(m.group("opening"))
         if m:
             st.printed_total_debit = _money(m.group("debit"))
             st.printed_total_credit = _money(m.group("credit"))
@@ -349,7 +384,7 @@ def _read_printed_totals(pdf, st: Statement, options: ReaderOptions) -> None:
                 else:
                     st.printed_total_credit = _money(m.group(1))
     m = OPENING_PRINTED.search(first)
-    if m:
+    if m and st.printed_opening is None:
         st.printed_opening = _money(m.group(1), m.group(2))
     closings = next((c for c in (list(CLOSING_PRINTED.finditer(t)) for t in [last, *tail_pages]) if c), [])
     if closings:

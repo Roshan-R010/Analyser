@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 
+from analyser.enrich import yesbank
 from analyser.enrich.modes import CASH, CHARGES, CHEQUE, RETURN
 from analyser.model import Transaction
 
@@ -34,6 +35,9 @@ def assign_cheques(transactions: list[Transaction]) -> None:
     for t in transactions:
         if t.cheque_no:
             t.cheque_no = tidy(t.cheque_no)
+            continue
+        if t.bank == yesbank.BANK and (number := yesbank.cheque_number(t)):
+            t.cheque_no = number
             continue
         for pat in _IN_DESCRIPTION:
             m = pat.search(t.description or "")

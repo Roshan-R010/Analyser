@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 
+from analyser.enrich import yesbank
 from analyser.model import Transaction
 
 NEFT, RTGS, IMPS, UPI = "NEFT", "RTGS", "IMPS", "UPI"
@@ -69,6 +70,8 @@ CODE_MODES = {"CSH": CASH, "CASH": CASH, "CLR": CHEQUE, "CLG": CHEQUE, "TRF": TR
 
 def classify(t: Transaction) -> str:
     text = re.sub(r"\s+", " ", t.description or "").strip()
+    if t.bank == yesbank.BANK and (own := yesbank.mode(t)):
+        return own
     for mode, pattern in RULES:
         if pattern.search(text):
             return mode

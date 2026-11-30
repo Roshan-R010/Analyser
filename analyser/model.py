@@ -75,6 +75,8 @@ class Statement:
     # Amounts printed as negative figures (reversals). We count them on the opposite side;
     # some banks (HDFC) instead net them off in their own printed totals.
     reversal_total: Decimal = ZERO
+    # Entries posted together all print one balance, the one after the last of them (Yes Bank)
+    grouped_balance: bool = False
     printed_returns: list[PrintedReturn] = field(default_factory=list)
     # Anything the reader could not read cleanly (shown in the report, never hidden)
     warnings: list[str] = field(default_factory=list)

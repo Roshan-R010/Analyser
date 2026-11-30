@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from rapidfuzz import fuzz, process
 
 from analyser.enrich import modes as M
+from analyser.enrich import yesbank
 from analyser.model import Transaction
 
 CASH, SELF, CHARGES, INTEREST, RETURNS, UNKNOWN = "Cash", "Self", "Charges", "Interest", "Returns", "Unknown"
@@ -269,6 +270,8 @@ def assign_parties(transactions: list[Transaction], holders: list[str],
             if n:
                 by_last4.setdefault(acc[-4:], n)
 
+    yes_ids = yesbank.known_ids([t.description for t in transactions if t.bank == yesbank.BANK])
+
     for t in transactions:
         t.party_raw, special = "", None
         if t.mode == M.CASH:
@@ -280,11 +283,14 @@ def assign_parties(transactions: list[Transaction], holders: list[str],
         elif t.mode == M.RETURN:
             special = RETURNS
         else:
-            if t.mode == M.CARD and CARD_SETTLEMENT.search(t.description or ""):
+            own_format = yesbank.party(t, yes_ids) if t.bank == yesbank.BANK else None
+            if own_format is not None:
+                raw = own_format  # the bank's own layout says exactly where the name is
+            elif t.mode == M.CARD and CARD_SETTLEMENT.search(t.description or ""):
                 raw = "CARD SETTLEMENT"  # a card machine's payout to the borrower, not a person
             else:
                 raw = extract_name(t.description, allow_bank=(t.mode == M.ECS))
-            if not raw and t.mode == M.UPI:
+            if not raw and own_format is None and t.mode == M.UPI:
                 raw = vpa_name(t.description)
             if not raw:
                 sides = dict((s.upper(), d) for s, d in MASKED_SIDE.findall(t.description or ""))

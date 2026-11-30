@@ -1,6 +1,7 @@
 """Balance check: the gate that decides whether a statement was read correctly.
 
 Every row must satisfy: previous balance + credit - debit = this row's balance.
+(A bank that prints one balance on entries posted together must satisfy it for the whole posting.)
 If the bank prints its own totals, ours must match them too.
 A statement that fails is never reported as if its numbers were right.
 """
@@ -43,7 +44,11 @@ def verify(st: Statement) -> VerifyResult:
         return res
 
     prev = st.opening_balance
+    posted_until = -1  # last row of a posting already checked as a whole
     for i, t in enumerate(st.transactions):
+        if i <= posted_until:
+            res.rows_checked += 1
+            continue
         expected = prev + t.credit - t.debit
         res.rows_checked += 1
         if t.balance is None:
@@ -54,6 +59,8 @@ def verify(st: Statement) -> VerifyResult:
             # Some banks print an overdrawn balance without its minus sign (Indian Bank): the row is
             # right, the printed sign is missing. Keep the true negative balance.
             t.balance = expected
+        elif t.balance != expected and st.grouped_balance and (end := _posting_end(st.transactions, i, prev)):
+            posted_until = end
         elif t.balance != expected:
             res.breaks.append(_brk(i, t, expected, t.balance))
         prev = t.balance  # carry on from the printed balance so one bad row = one break
@@ -74,6 +81,20 @@ def verify(st: Statement) -> VerifyResult:
     if st.printed_closing is not None and last is not None and st.printed_closing != last:
         res.problems.append(f"Closing balance read {last} but statement prints {st.printed_closing}")
     return res
+
+
+def _posting_end(tx, start: int, prev: Decimal) -> int | None:
+    """Entries of one posting: neighbours on one day printing the same balance, which is the balance
+    before them plus all their amounts. Returns the last one's position, or None."""
+    first, running = tx[start], prev
+    for j in range(start, len(tx)):
+        t = tx[j]
+        if t.date != first.date or t.balance != first.balance:
+            return None
+        running += t.amount
+        if j > start and running == first.balance:
+            return j
+    return None
 
 
 def printed_checks(st: Statement) -> list[str]:

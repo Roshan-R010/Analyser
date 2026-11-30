@@ -1,0 +1,16 @@
+id: yesbank
+name: Yes Bank
+detect:
+  header: ['\bYESB0\d{6}\b', 'YES\s*BANK\s*LTD']
+details:
+  holder: 'Primary Holder:\s*(?P<h>.+?)\s+A/C Opening'
+totals:
+  # Printed after the last entry:
+  # "Opening Balance: N Total Withdrawals: N Total Deposits: N Closing Balance: N"
+  pattern: 'Opening Balance:\s*(?P<opening>-?[\d,]+\.\d{2})\s+Total Withdrawals:\s*(?P<debit>[\d,]+\.\d{2})\s+Total Deposits:\s*(?P<credit>[\d,]+\.\d{2})'
+reader:
+  # Lines wrap between words, and after the hyphens inside UPI ids and references
+  description_join: hyphen
+  rows_split_across_pages: true
+  # A charge and its GST, or a returned cheque and its rejection, print one balance between them
+  grouped_balance: true
