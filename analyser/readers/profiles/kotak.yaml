@@ -1,0 +1,8 @@
+id: kotak
+name: Kotak Mahindra Bank
+detect:
+  header: ['\bKKBK0\d{6}\b', 'Kotak\s+Mahindra']
+  footer: ['Kotak\s+Net\s+Banking']
+details:
+  # Page 1 prints the name and account number on one line: "PVS METALS AND ALLOYS Account No. 6450846854"
+  holder: '^(?P<h>[^\n]+?)\s+Account\s+No\.'

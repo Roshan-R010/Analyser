@@ -11,10 +11,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from analyser.engine import LoadedStatement, load_statement
+from analyser.engine import UNKNOWN, LoadedStatement, UnknownFormat, load_statement
 from analyser.fmt import inr
 from analyser.sections.suspicion import check_pages, page_list
 from analyser.unlock import PasswordRequired, StatementError, WrongPassword
+
+UNKNOWN_FORMAT_MESSAGE = ("This statement format does not exist in our system yet (the bank or its layout is not "
+                          "supported), so it was left out.")
 
 OK, SUSPICIOUS = "ok", "suspicious"
 NEEDS_PASSWORD, WRONG_PASSWORD, UNREADABLE, REJECTED = "needs_password", "wrong_password", "unreadable", "rejected"
@@ -47,7 +50,9 @@ def read_file(path: str | Path, password: str | None = None) -> FileOutcome:
     report, marked). An unknown bank or a layout we cannot read: REJECTED, never put in a report."""
     path = Path(path)
     try:
-        loaded = load_statement(path, password, with_picture=True)
+        loaded = load_statement(path, password, with_picture=True, known_only=True)
+    except UnknownFormat:
+        return FileOutcome(REJECTED, path.name, UNKNOWN_FORMAT_MESSAGE)
     except PasswordRequired:
         return FileOutcome(NEEDS_PASSWORD, path.name, "This statement is password protected.")
     except WrongPassword:
@@ -60,8 +65,10 @@ def read_file(path: str | Path, password: str | None = None) -> FileOutcome:
     st = loaded.statement
     pages = page_list(check_pages(loaded))
     to_check = f" Pages to check by hand: {pages}." if pages else ""
+    if st.bank == UNKNOWN:  # even when its balances add up: only banks we have a profile for go in a report
+        return FileOutcome(REJECTED, path.name, UNKNOWN_FORMAT_MESSAGE, loaded)
     if loaded.supported:
-        bank = st.bank.upper() if st.bank != "unknown" else "unrecognised bank"
+        bank = st.bank.upper()
         note = (f" It took a second reading method ({loaded.second_reading}), so check names and a few entries."
                 if loaded.second_reading else "")
         return FileOutcome(OK, path.name, f"{bank} · {st.period_from:%d %b %Y} to {st.period_to:%d %b %Y} · "
@@ -70,8 +77,8 @@ def read_file(path: str | Path, password: str | None = None) -> FileOutcome:
         return FileOutcome(SUSPICIOUS, path.name,
                            "The balances in this statement do not add up, so it will be marked SUSPICIOUS in the "
                            "report, with the places where it breaks. It may have been edited." + to_check, loaded)
-    if not st.transactions or st.bank == "unknown":
-        return FileOutcome(REJECTED, path.name, "This bank's layout is not supported yet, so it was left out.", loaded)
+    if not st.transactions:
+        return FileOutcome(REJECTED, path.name, UNKNOWN_FORMAT_MESSAGE, loaded)
     return FileOutcome(REJECTED, path.name,
                        "This statement could not be read reliably (its balances do not add up on most rows), "
                        "so it was left out." + to_check, loaded)

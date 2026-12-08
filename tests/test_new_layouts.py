@@ -147,3 +147,12 @@ def test_the_chat_message_says_which_pages_to_check(monkeypatch, tmp_path):
     monkeypatch.setattr(service, "load_statement", lambda *a, **k: ls)
     out = service.read_file(tmp_path / "x.pdf")
     assert out.status == service.SUSPICIOUS and "Pages to check by hand: 3" in out.message
+
+
+def test_an_unknown_bank_is_refused_even_when_it_adds_up(tmp_path, monkeypatch):
+    from analyser import service
+    ls = _loaded("unknown", [("0", "500", "1500"), ("200", "0", "1300")])
+    assert ls.check.ok
+    monkeypatch.setattr(service, "load_statement", lambda *a, **k: ls)
+    out = service.read_file(tmp_path / "x.pdf")
+    assert out.status == service.REJECTED and "format" in out.message.lower()

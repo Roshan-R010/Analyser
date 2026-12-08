@@ -222,6 +222,9 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await update.effective_chat.send_action(ChatAction.TYPING)
     path = s.folder / f"{len(s.files) + 1}_{Path(doc.file_name or 'statement.pdf').name}"
     await (await doc.get_file()).download_to_drive(path)
+    # Reading a long statement takes minutes and "typing…" fades after 5 s: say so, or it looks like no reply
+    await update.message.reply_text(f"Got {path.name.split('_', 1)[-1]}. Reading it now; "
+                                    "a long statement can take a few minutes…")
     await _read(update, context, path, None)
 
 

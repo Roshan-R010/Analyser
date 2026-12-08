@@ -32,3 +32,11 @@ def test_other_banks_in_transactions_do_not_confuse_it():
 def test_unknown_bank():
     page = "SOME OTHER BANK\nDate Narration Debit Credit Balance\n"
     assert detect_bank_from_text(page, "").bank == UNKNOWN
+
+
+def test_kotak_header():
+    page = ("Account Statement\n01 Jan 2026 - 07 Dec 2026\nPVS METALS AND ALLOYS Account No. 6450846854\n"
+            "MICR 641485015 IFSC Code KKBK0008670\nCurrent Account Transactions\n"
+            "# Date Description Chq/Ref. No. Withdrawal (Dr.) Deposit (Cr.) Balance\n"
+            "1 01 Jan 2026 UPI/ICIC0000001/x 20.00 7,79,408.12\n")
+    assert detect_bank_from_text(page, "").bank == "kotak"

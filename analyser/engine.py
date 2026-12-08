@@ -18,7 +18,7 @@ from analyser.model import Statement
 from analyser.profiles import load_profiles
 from analyser.readers.generic import ReaderOptions, read_statement
 from analyser.readers.parallel import page_geometries
-from analyser.unlock import open_statement
+from analyser.unlock import StatementError, open_statement
 from analyser.verify import VerifyResult, printed_checks, verify
 
 FIRST_PAGE_DPI = 110
@@ -110,11 +110,18 @@ def _page_png(page) -> bytes:
         return b""  # the picture is nice to have; never fail the report over it
 
 
+class UnknownFormat(StatementError):
+    """The statement is from a bank (or a layout) we have no profile for."""
+
+
 def load_statement(path: str | Path, password: str | None = None, statement_no: int = 1,
-                   with_picture: bool = False) -> LoadedStatement:
+                   with_picture: bool = False, known_only: bool = False) -> LoadedStatement:
+    """known_only: refuse a bank we have no profile for straight away, before the slow page reading."""
     profiles = {p.id: p for p in load_profiles()}
     with open_statement(path, password) as pdf:
         bank = detect_bank(pdf).bank
+        if known_only and bank == UNKNOWN:
+            raise UnknownFormat("unknown bank format")
         raw = profiles[bank].raw if bank != UNKNOWN else None
         options = ReaderOptions.from_profile(raw)
         layouts: dict = {}  # page layouts by the settings that change them, so each is worked out once
