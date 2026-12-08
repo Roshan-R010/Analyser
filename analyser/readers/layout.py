@@ -121,8 +121,12 @@ def page_geometry(page, y_tolerance: float = 3, use_text_flow: bool = False) -> 
             h.append(round(e["top"], 1))
         elif e["orientation"] == "v" and (e["bottom"] - e["top"]) > 5:
             v.append((round(e["x0"], 1), e["top"], e["bottom"]))
-    return PageGeometry(words=words, lines=group_lines(words), h_rules=_dedupe(h),
-                        v_rules=v, width=page.width, height=page.height)
+    geo = PageGeometry(words=words, lines=group_lines(words), h_rules=_dedupe(h),
+                       v_rules=v, width=page.width, height=page.height)
+    # pdfplumber keeps every letter of a page it has read until the file is closed: 200 pages took 1.9 GB.
+    # Everything needed is in `geo` now, so let the page go (it is parsed again if anyone asks for it).
+    page.close()
+    return geo
 
 
 def group_lines(words: list[Word]) -> list[Line]:

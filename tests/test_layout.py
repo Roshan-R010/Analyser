@@ -140,3 +140,20 @@ def test_page_workers_start_fresh_not_forked(monkeypatch):
     monkeypatch.setattr(parallel.os, "cpu_count", lambda: 2)
     parallel.page_geometries("x.pdf", None, 200)
     assert seen["method"] == "spawn"
+
+
+def test_a_page_lets_go_of_its_letters_once_read():
+    """pdfplumber keeps every letter of every page it has read until the file is closed: a 200-page Kotak
+    statement took 1.9 GB and the 2 GB server killed the bot. A page is closed as soon as it is read."""
+    from analyser.readers.layout import page_geometry
+    closed = []
+
+    class Page:
+        width, height, edges = 600, 800, []
+        def extract_words(self, **k):
+            return [{"text": "Balance", "x0": 1, "x1": 2, "top": 3, "bottom": 4}]
+        def close(self):
+            closed.append(True)
+
+    geo = page_geometry(Page())
+    assert closed and geo.words[0].text == "Balance"
