@@ -38,6 +38,7 @@ MAX_FILES = 6  # statements per borrower in one report
 MAX_PASSWORD_TRIES = 3
 SEND_TIMEOUT = 180  # seconds to upload a report: a 2-3 MB PDF over a slow line needs far more than the default 5-20
 SEND_TRIES = 2
+PROGRESS_EVERY = 60  # seconds between "still working" messages while a statement or report is made
 BUSY = asyncio.Semaphore(1)  # reading and printing are heavy: one at a time, everyone else waits their turn
 
 HELP = (
@@ -109,6 +110,29 @@ async def allowed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     return False
 
 
+# ---------------------------------------------------------------- "still working" messages
+
+async def _with_progress(update: Update, doing: str, work):
+    """Run `work` (an awaitable) and tell the person every minute that it is still going: a long
+    statement takes minutes, and silence looks like the bot is broken."""
+    async def tell():
+        minutes = 0
+        while True:
+            await asyncio.sleep(PROGRESS_EVERY)
+            minutes += PROGRESS_EVERY / 60
+            try:
+                await update.message.reply_text(f"Still {doing}… {max(1, round(minutes))} min so far. Please wait.")
+                await update.effective_chat.send_action(ChatAction.TYPING)
+            except Exception:  # a lost "please wait" must never stop the real work
+                pass
+
+    ticker = asyncio.create_task(tell())
+    try:
+        return await work
+    finally:
+        ticker.cancel()
+
+
 # ---------------------------------------------------------------- commands
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -136,13 +160,15 @@ async def report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not s.files:
         await update.message.reply_text("Send me at least one statement PDF first.")
         return
-    await update.message.reply_text(f"Making the report from {len(s.files)} statement(s). This can take a minute…")
+    await update.message.reply_text(f"Making the report from {len(s.files)} statement(s). "
+                                    "This takes 1–2 minutes, I will tell you while it runs…")
     await update.effective_chat.send_action(ChatAction.UPLOAD_DOCUMENT)
     out = s.folder / "report.pdf"
     delivered = False
     try:
         async with BUSY:
-            result = await asyncio.to_thread(service.make_report, [f.loaded for f in s.files], out)
+            result = await _with_progress(update, "making the report",
+                                          asyncio.to_thread(service.make_report, [f.loaded for f in s.files], out))
         delivered = await _send_report(update, result)
         if not delivered:
             await update.message.reply_text(
@@ -176,8 +202,10 @@ async def _send_report(update: Update, result: service.ReportResult) -> bool:
 
 async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, password: str | None) -> None:
     s = session_of(context)
-    async with BUSY:
-        outcome = await asyncio.to_thread(service.read_file, path, password)
+    async def read():
+        async with BUSY:  # another person's statement may be ahead in the queue: the messages cover that wait too
+            return await asyncio.to_thread(service.read_file, path, password)
+    outcome = await _with_progress(update, "reading the statement", read())
     if outcome.status == service.NEEDS_PASSWORD:
         s.waiting, s.tries = path, 0
         await update.message.reply_text(f"{outcome.name} needs a password. Send it as your next message "
@@ -223,8 +251,8 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     path = s.folder / f"{len(s.files) + 1}_{Path(doc.file_name or 'statement.pdf').name}"
     await (await doc.get_file()).download_to_drive(path)
     # Reading a long statement takes minutes and "typing…" fades after 5 s: say so, or it looks like no reply
-    await update.message.reply_text(f"Got {path.name.split('_', 1)[-1]}. Reading it now; "
-                                    "a long statement can take a few minutes…")
+    await update.message.reply_text(f"Got {path.name.split('_', 1)[-1]}. Reading it now, please wait. "
+                                    "A long statement takes 1–3 minutes; I will message you every minute.")
     await _read(update, context, path, None)
 
 

@@ -223,3 +223,25 @@ def test_app_builds_and_main_refuses_without_a_token(monkeypatch, tmp_path):
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.setattr(tgbot, "load_env_file", lambda path: None)
     assert tgbot.main() == 2
+
+
+def test_a_slow_statement_gets_still_reading_messages(tmp_path, monkeypatch):
+    """A long statement takes minutes: the person hears from the bot every minute, not silence."""
+    import time
+    from analyser import service
+    monkeypatch.setattr(tgbot, "PROGRESS_EVERY", 0.2)
+
+    def slow_read(path, password=None):
+        time.sleep(0.5)
+        return service.FileOutcome(service.REJECTED, path.name, service.UNKNOWN_FORMAT_MESSAGE)
+
+    monkeypatch.setattr(tgbot.service, "read_file", slow_read)
+    c = Chat()
+    f = tmp_path / "long.pdf"
+    f.write_bytes(b"%PDF-1.4")
+    c.send_pdf(f)
+    assert "Reading it now" in c.said[0]
+    still = [s for s in c.said if s.startswith("Still reading")]
+    assert still and "1 min" in still[0], c.said
+    assert "format does not exist" in c.said[-1]
+    tgbot.end_session(c.context)
