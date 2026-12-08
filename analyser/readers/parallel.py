@@ -6,6 +6,7 @@ in the calling process, where starting workers would cost more than it saves.
 """
 from __future__ import annotations
 
+import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -15,6 +16,9 @@ from analyser.unlock import open_statement
 
 MIN_PAGES = 12  # shorter statements are not worth the worker start-up time
 MAX_WORKERS = 8
+# Workers start as new processes. A forked copy of the bot (the Linux default) inherits locks other threads
+# hold at that moment and can freeze for ever, and the bot then answers nobody.
+START = multiprocessing.get_context("spawn")
 
 
 def _read_pages(args: tuple) -> list[PageGeometry]:
@@ -32,7 +36,7 @@ def page_geometries(path: str | Path, password: str | None, page_count: int,
     step = -(-page_count // workers)  # ceil: one contiguous block of pages per worker
     jobs = [(str(path), password, a, min(a + step, page_count), y_tolerance, use_text_flow) for a in range(0, page_count, step)]
     try:
-        with ProcessPoolExecutor(max_workers=len(jobs)) as pool:
+        with ProcessPoolExecutor(max_workers=len(jobs), mp_context=START) as pool:
             return [geo for block in pool.map(_read_pages, jobs) for geo in block]
     except Exception:  # a worker could not start or died: the slower single-process read still works
         return None

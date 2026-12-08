@@ -118,3 +118,25 @@ def test_a_column_headed_on_the_lines_around_the_main_heading_is_found():
         assert table is not None
         fields = [c.field for c in table.columns]
         assert "ref_no" in fields and fields.index("ref_no") == fields.index("debit") - 1, (rules, fields)
+
+
+def test_page_workers_start_fresh_not_forked(monkeypatch):
+    """A forked copy of the multi-threaded bot can freeze on a lock held by another thread (seen on the
+    Linux server with a 200-page Kotak statement): the workers must start as new processes."""
+    from analyser.readers import parallel
+    seen = {}
+
+    class Pool:
+        def __init__(self, max_workers=None, mp_context=None):
+            seen["method"] = mp_context.get_start_method() if mp_context else "platform default"
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def map(self, fn, jobs):
+            return [[] for _ in jobs]
+
+    monkeypatch.setattr(parallel, "ProcessPoolExecutor", Pool)
+    monkeypatch.setattr(parallel.os, "cpu_count", lambda: 2)
+    parallel.page_geometries("x.pdf", None, 200)
+    assert seen["method"] == "spawn"
