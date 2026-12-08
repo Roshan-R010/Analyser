@@ -97,6 +97,26 @@ def end_session(context: ContextTypes.DEFAULT_TYPE) -> None:
         s.close()
 
 
+# ---------------------------------------------------------------- one message at a time, per person
+
+def in_turn(handler):
+    """The bot answers several people at once, but one person's messages are handled in the order sent:
+    two statements sent together must not share a session half-way through."""
+    async def wrapped(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        locks = context.application.bot_data.setdefault("turns", {})
+        user = update.effective_user.id if update.effective_user else 0
+        lock = locks.setdefault(user, asyncio.Lock())
+        doc = update.message.document if update.message else None
+        if lock.locked() and doc:  # a second file sent with the first: say so now, not after minutes of silence
+            await update.message.reply_text(f"Queued {doc.file_name or 'your statement'}: "
+                                            "I will read it as soon as the one before it is done.")
+        async with lock:
+            await handler(update, context)
+    wrapped.__name__ = wrapped.__qualname__ = handler.__name__
+    wrapped.__doc__ = handler.__doc__
+    return wrapped
+
+
 # ---------------------------------------------------------------- guards
 
 async def allowed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -123,8 +143,8 @@ async def _with_progress(update: Update, doing: str, work):
             try:
                 await update.message.reply_text(f"Still {doing}… {max(1, round(minutes))} min so far. Please wait.")
                 await update.effective_chat.send_action(ChatAction.TYPING)
-            except Exception:  # a lost "please wait" must never stop the real work
-                pass
+            except (TimedOut, NetworkError):  # a lost "please wait" must never stop the real work
+                log.warning("progress message to %s not delivered", update.effective_user.id)
 
     ticker = asyncio.create_task(tell())
     try:
@@ -144,12 +164,14 @@ async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(f"Your Telegram id: {update.effective_user.id}")
 
 
+@in_turn
 async def clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if await allowed(update, context):
         end_session(context)
         await update.message.reply_text("Cleared. Send the statements when you are ready.")
 
 
+@in_turn
 async def report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await allowed(update, context):
         return
@@ -230,6 +252,7 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
             await update.message.reply_text(f"✕ {outcome.name}\n{outcome.message}")
 
 
+@in_turn
 async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await allowed(update, context):
         return
@@ -256,6 +279,7 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await _read(update, context, path, None)
 
 
+@in_turn
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await allowed(update, context):
         return
@@ -280,6 +304,9 @@ async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
 def build_app(token: str, allowed_ids: set[int]) -> Application:
     app = (Application.builder().token(token)
            .read_timeout(60).write_timeout(60).connect_timeout(30).pool_timeout(30)  # downloads of statements
+           # Several people at once: otherwise one long statement leaves everyone else unanswered. Reading
+           # itself still goes one at a time (BUSY), and each person's messages in order (in_turn).
+           .concurrent_updates(True)
            .build())
     app.bot_data["allowed"] = allowed_ids
     app.add_handler(CommandHandler("start", start))

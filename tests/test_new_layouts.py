@@ -156,3 +156,17 @@ def test_an_unknown_bank_is_refused_even_when_it_adds_up(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "load_statement", lambda *a, **k: ls)
     out = service.read_file(tmp_path / "x.pdf")
     assert out.status == service.REJECTED and "format" in out.message.lower()
+
+
+def test_a_statement_over_the_page_limit_is_refused_at_once(tmp_path, monkeypatch):
+    """A huge file is refused before any reading, with words saying what to do, not a crashed bot."""
+    import pypdfium2 as pdfium
+
+    from analyser import engine, service
+    doc = pdfium.PdfDocument.new()
+    for _ in range(3):
+        doc.new_page(595, 842)
+    doc.save(tmp_path / "long.pdf")
+    monkeypatch.setattr(engine, "MAX_PAGES", 2)
+    out = service.read_file(tmp_path / "long.pdf")
+    assert out.status == service.UNREADABLE and "3 pages" in out.message and "2" in out.message

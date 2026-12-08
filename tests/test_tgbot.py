@@ -228,6 +228,7 @@ def test_app_builds_and_main_refuses_without_a_token(monkeypatch, tmp_path):
 def test_a_slow_statement_gets_still_reading_messages(tmp_path, monkeypatch):
     """A long statement takes minutes: the person hears from the bot every minute, not silence."""
     import time
+
     from analyser import service
     monkeypatch.setattr(tgbot, "PROGRESS_EVERY", 0.2)
 
@@ -244,4 +245,50 @@ def test_a_slow_statement_gets_still_reading_messages(tmp_path, monkeypatch):
     still = [s for s in c.said if s.startswith("Still reading")]
     assert still and "1 min" in still[0], c.said
     assert "format does not exist" in c.said[-1]
+    tgbot.end_session(c.context)
+
+
+
+def test_the_bot_answers_several_people_at_once():
+    """Telegram's library handles one message at a time unless told otherwise: then one person's
+    400-page statement (minutes) left everyone else, /start included, without an answer."""
+    assert tgbot.build_app("123:abc", {7}).concurrent_updates > 1
+
+
+def test_one_persons_messages_are_still_handled_in_order(tmp_path, monkeypatch):
+    """Two statements sent together by one person are read one after the other, never mixed up."""
+    import time
+
+    from analyser import service
+    spans = []
+
+    def slow_read(path, password=None):
+        start = time.monotonic()
+        time.sleep(0.3)
+        spans.append((start, time.monotonic()))
+        return service.FileOutcome(service.REJECTED, path.name, service.UNKNOWN_FORMAT_MESSAGE)
+
+    monkeypatch.setattr(tgbot.service, "read_file", slow_read)
+    c = Chat()
+    f = tmp_path / "a.pdf"
+    f.write_bytes(b"%PDF-1.4")
+
+    async def download(dest):
+        shutil.copy(f, dest)
+
+    def doc(name):
+        return SimpleNamespace(file_name=name, mime_type="application/pdf", file_size=1000,
+                               get_file=AsyncMock(return_value=SimpleNamespace(download_to_drive=download)))
+
+    async def two_at_once():
+        await asyncio.gather(tgbot.on_document(c._update(document=doc("a.pdf")), c.context),
+                             tgbot.on_document(c._update(document=doc("b.pdf")), c.context))
+
+    asyncio.run(two_at_once())
+    (s1, e1), (s2, e2) = sorted(spans)
+    assert e1 <= s2, "the second statement started before the first was done"
+    got = [i for i, t in enumerate(c.said) if t.startswith("Got ")]
+    done = [i for i, t in enumerate(c.said) if t.startswith("✕")]
+    assert got[0] < done[0] < got[1], f"messages mixed up: {c.said}"
+    assert any(t.startswith("Queued b.pdf") for t in c.said[:done[0]]), "the second file was not acknowledged at once"
     tgbot.end_session(c.context)

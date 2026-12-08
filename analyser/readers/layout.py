@@ -40,7 +40,7 @@ HEADING_GROUPS = [
 ]
 
 
-@dataclass
+@dataclass(slots=True)  # slots: a 400-page statement has a quarter of a million words
 class Word:
     text: str
     x0: float
@@ -57,7 +57,7 @@ class Word:
         return (self.top + self.bottom) / 2
 
 
-@dataclass
+@dataclass(slots=True)
 class Line:
     words: list[Word]
 
@@ -108,7 +108,7 @@ class PageGeometry:
     extra: dict = field(default_factory=dict)
 
 
-def page_geometry(page, y_tolerance: float = 3, use_text_flow: bool = False) -> PageGeometry:
+def page_geometry(page, y_tolerance: float = 3, use_text_flow: bool = False, close: bool = True) -> PageGeometry:
     """y_tolerance: how far apart (points) letters may sit and still be one word's line. Statements
     that set 6-point text on 6-point lines need a smaller value, or neighbouring lines get mixed.
     use_text_flow: build words in the order the PDF draws them, not left to right. Needed when text runs
@@ -125,8 +125,17 @@ def page_geometry(page, y_tolerance: float = 3, use_text_flow: bool = False) -> 
                        v_rules=v, width=page.width, height=page.height)
     # pdfplumber keeps every letter of a page it has read until the file is closed: 200 pages took 1.9 GB.
     # Everything needed is in `geo` now, so let the page go (it is parsed again if anyone asks for it).
-    page.close()
+    if close:
+        page.close()
     return geo
+
+
+def page_geometry_sets(page, keys) -> list[PageGeometry]:
+    """The page's layout for each (y_tolerance, use_text_flow) in `keys`, from one parse of the page.
+    Parsing is nearly all the cost (about 98%); grouping the letters into words again is cheap."""
+    geos = [page_geometry(page, y, flow, close=False) for y, flow in keys]
+    page.close()
+    return geos
 
 
 def group_lines(words: list[Word]) -> list[Line]:
