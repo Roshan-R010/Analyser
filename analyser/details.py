@@ -26,6 +26,10 @@ HOLDER = [
                re.I | re.M),
     re.compile(r"^\s*name\s*[:\-]\s*(?P<h>.+?)" + _NEXT_LABEL, re.I | re.M),
 ]
+# An overdraft / cash credit account: "Product Name 2000 - MSME-OD/OCC", "Account Type : CASH CREDIT".
+# Its balance is money drawn from the bank's limit, so it is below zero by design.
+OVERDRAFT = re.compile(r"^.*\b(?:product|scheme|account\s*type|a/c\s*type|type\s*of\s*account)\b.*"
+                       r"(?:\b(?:od|occ|cc|odcc|overdraft)\b|cash\s*credit)", re.I | re.M)
 PERIOD_LINE = re.compile(r"(period|from|statement of|between)", re.I)
 # The two ends of the period on lines of their own
 FROM_TO = [re.compile(rf"^\s*{end}\s*date\s*[:\-]?\s*(\S+)\s*$", re.I | re.M) for end in ("from", "to")]
@@ -37,6 +41,7 @@ class Details:
     account_no: str = ""
     period_from: date | None = None
     period_to: date | None = None
+    overdraft: bool = False
 
 
 def _clean(name: str) -> str:
@@ -66,6 +71,8 @@ def read_details(header: str, profile_raw: dict | None = None) -> Details:
             d.holder = _clean(" ".join(parts))
             if d.holder:
                 break
+
+    d.overdraft = bool(OVERDRAFT.search(header))
 
     for line in header.splitlines():
         if PERIOD_LINE.search(line):

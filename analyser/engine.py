@@ -166,6 +166,7 @@ def load_statement(path: str | Path, password: str | None = None, statement_no: 
         picture = _page_png(pdf.pages[0]) if with_picture else b""
     st.account_holder = details.holder
     st.account_no = details.account_no
+    st.overdraft = details.overdraft
     # The period printed on the statement wins over the first/last transaction dates
     st.period_from = details.period_from or st.period_from
     st.period_to = details.period_to or st.period_to

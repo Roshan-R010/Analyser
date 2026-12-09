@@ -24,8 +24,10 @@ def _dates(ds: list[date]) -> str:
 
 
 def build_flags(transactions: list[Transaction], daily: dict[date, Decimal], returns: ReturnsSection,
-                loans: list[LenderLoan], notes: list[str], avg_balance: Decimal | None = None) -> list[Flag]:
-    """avg_balance: the average balance the report's summary shows, so the flags quote the same figure."""
+                loans: list[LenderLoan], notes: list[str], avg_balance: Decimal | None = None,
+                overdraft: bool = False) -> list[Flag]:
+    """avg_balance: the average balance the report's summary shows, so the flags quote the same figure.
+    overdraft: an OD / cash credit account, whose balance is below zero by design: said plainly, not flagged."""
     flags: list[Flag] = []
     credits = sum((t.credit for t in transactions), ZERO)
     debits = sum((t.debit for t in transactions), ZERO)
@@ -54,7 +56,14 @@ def build_flags(transactions: list[Transaction], daily: dict[date, Decimal], ret
                                    f"statement ({', '.join(_what(b) for b in other)})"))
 
     neg_days = sorted(d for d, b in daily.items() if b < 0)
-    if neg_days:
+    if overdraft:
+        text = ("Overdraft (OD/CC) account: the balance is money drawn from the bank's limit, "
+                "so below zero is normal")
+        if neg_days:
+            low_day = min(daily, key=lambda d: daily[d])
+            text += f". Most drawn: {inr(-daily[low_day])} on {low_day:%d %b %Y}"
+        flags.insert(0, Flag("info", text))
+    elif neg_days:
         low_day = min(daily, key=lambda d: daily[d])
         flags.append(Flag("high", f"Balance below zero on {len(neg_days)} day(s); lowest {inr(daily[low_day])} "
                                   f"on {low_day:%d %b %Y}"))
@@ -78,7 +87,8 @@ def build_flags(transactions: list[Transaction], daily: dict[date, Decimal], ret
         diff = abs(credits - debits) / credits
         avg_bal = avg_balance if avg_balance is not None else (sum(daily.values(), ZERO) / len(daily) if daily else ZERO)
         months = max(1, len({d.replace(day=1) for d in daily}))
-        if diff <= Decimal("0.02") and avg_bal < credits / months * Decimal("0.05"):
+        # Not for an OD account: its balance is a loan drawn, not money kept
+        if not overdraft and diff <= Decimal("0.02") and avg_bal < credits / months * Decimal("0.05"):
             flags.append(Flag("watch", f"Money out almost equals money in ({inr(debits)} out of {inr(credits)} in) "
                                        f"and little is kept: average balance {inr(avg_bal)}"))
 

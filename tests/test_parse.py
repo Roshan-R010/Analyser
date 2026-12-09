@@ -57,3 +57,14 @@ def test_amount_side():
     assert amount_side("Dr") == "dr"
     assert amount_side("CR") == "cr"
     assert amount_side("") == ""
+
+
+def test_long_number_in_cheque_column_is_a_reference():
+    from analyser.readers.generic import ReaderOptions, _ref_and_cheque
+    canara = ReaderOptions(cheque_max_digits=10)
+    assert _ref_and_cheque("", "611122223333", canara) == ("611122223333", "")
+    assert _ref_and_cheque("", "1234567890", canara) == ("", "1234567890")
+    assert _ref_and_cheque("", "001234567890", canara) == ("", "001234567890")  # padded to 12 digits
+    assert _ref_and_cheque("", "000000000000", canara) == ("", "")
+    assert _ref_and_cheque("", "611122223333", ReaderOptions()) == ("", "611122223333")
+    assert ReaderOptions.from_profile({"reader": {"cheque_max_digits": 10}}).cheque_max_digits == 10

@@ -35,7 +35,9 @@ def assign_cheques(transactions: list[Transaction]) -> None:
     for t in transactions:
         if t.cheque_no:
             t.cheque_no = tidy(t.cheque_no)
-            continue
+            if t.cheque_no != "0":
+                continue
+            t.cheque_no = ""  # an all-zero cheque number means none (Canara prints "0")
         if t.bank == yesbank.BANK and (number := yesbank.cheque_number(t)):
             t.cheque_no = number
             continue

@@ -58,6 +58,7 @@ class Statement:
     bank: str
     account_holder: str = ""
     account_no: str = ""
+    overdraft: bool = False  # an OD / cash credit account: below zero is money drawn from its limit
     period_from: date | None = None
     period_to: date | None = None
     opening_balance: Decimal | None = None

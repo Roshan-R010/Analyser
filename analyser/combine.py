@@ -26,6 +26,10 @@ class Account:
     period_to: date | None = None
     notes: list[str] = field(default_factory=list)  # gaps, overlaps, mismatches
 
+    @property
+    def overdraft(self) -> bool:
+        return any(st.overdraft for st in self.statements)
+
 
 def _key(t: Transaction):
     return (t.date, t.debit, t.credit, t.balance)

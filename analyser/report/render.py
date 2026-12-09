@@ -163,8 +163,9 @@ def render_html(r: Report, generated: datetime | None = None) -> str:
         returns_money=sum((b.amount or 0 for b in r.returns.bounces), Decimal(0)),
         returns_charges=sum((b.charge_total for b in r.returns.bounces), Decimal(0)),
         period=f"{_d(first)} – {_d(last)}", short_period=_short_period(first, last),
-        accounts_line=" · ".join(f"{names.get(a.bank, a.bank.upper())} · Account ending {a.account_no[-4:]}"
-                                 if a.account_no else names.get(a.bank, a.bank.upper()) for a in r.accounts),
+        accounts_line=" · ".join((f"{names.get(a.bank, a.bank.upper())} · Account ending {a.account_no[-4:]}"
+                                  if a.account_no else names.get(a.bank, a.bank.upper()))
+                                 + (" · Overdraft (OD/CC) account" if a.overdraft else "") for a in r.accounts),
         rec_year=str(rec_years[0]) if len(rec_years) == 1 else "",
         month_dates=_month_dates, title=_title,
         unknown_blocks=unknown_blocks(r.unknown.listed), cheque_blocks=cheque_blocks(r.cheques),

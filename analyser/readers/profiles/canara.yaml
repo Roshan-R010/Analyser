@@ -1,0 +1,9 @@
+id: canara
+name: Canara Bank
+detect:
+  header: ['\bCNRB0\d{6}\b', 'Canara\s+Bank']
+details:
+  holder: 'Account Holders Name\s+(?P<h>.+?)\s*$'
+reader:
+  # "Cheque No." holds cheque numbers (9-10 digits) and 12-digit UPI / IMPS / mobile banking references
+  cheque_max_digits: 10

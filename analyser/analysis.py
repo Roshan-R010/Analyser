@@ -87,7 +87,8 @@ def analyse(loaded: list) -> Report:
         modes_in=build_mode_split(tx, credit=True), modes_out=build_mode_split(tx, credit=False),
     )
     notes = [n for acc in accounts for n in acc.notes]
-    report.flags = build_flags(tx, daily, returns, report.loans, notes, cashflow.total.avg_balance)
+    report.flags = build_flags(tx, daily, returns, report.loans, notes, cashflow.total.avg_balance,
+                               overdraft=any(acc.overdraft for acc in accounts))
     report.suspicious = build_suspicion(loaded)
     report.flags[:0] = [Flag("high", suspicion_flag(s)) for s in report.suspicious]
     report.checks = build_checks(report)

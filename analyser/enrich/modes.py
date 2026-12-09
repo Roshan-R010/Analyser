@@ -25,6 +25,10 @@ def _r(pattern: str) -> re.Pattern:
 # A biller paid through a payment gateway (KVB): "IBIBO-<reference>-<payee>--<account> H.O"
 GATEWAY_BILL = _r(r"^(?:ibibo|razorpay|billdesk)-[^-]+-\s*(?P<payee>[^-]+?)\s*--\s*\d+\s*h\.o$")
 
+# Canara internet banking transfer: "IB IFT <ref> <account> <name> [Online Transaction] OTH-<sender's remark>".
+# The remark is free text ("reversal payment", "commission"): it says nothing about the mode or the party.
+CANARA_IB = _r(r"^ib\s+i(?:ft|tg)\s+\d+\s+\d+\s+(?P<name>.+?)\s*(?:\bonline\s+transaction\b.*|\both\b(?:\s*-.*)?)?$")
+
 
 RULES: list[tuple[str, re.Pattern]] = [
     # Bank charges, GST on charges, return charges
@@ -62,7 +66,8 @@ RULES: list[tuple[str, re.Pattern]] = [
 # Transfers within the bank (own or third party). Checked after the bank's code column.
 TRANSFER_RULE = _r(r"^inf/|\binft\b|\bft\s*-|\bfund\s*transfer|\bt(r)?fr?\b|\btpt\b"
                    r"|^ebank:|^ift/|^transfer\s+(to|from)\b|fundstransfer|mb-(quick_)?within|within-dr|\bsb\s*trf|^by\s+sb\b|\bib\s*fund|\bdisbursement\b"
-                   r"|^cms/|^to\s+[a-z]|^mob/|\btpft\b|^inb/ift\b")
+                   r"|^cms/|^to\s+[a-z]|^mob/|\btpft\b|^inb/ift\b"
+                   r"|^ib\s+i(ft|tg)\b|^mb/\d")  # Canara: "IB IFT <ref> <account> <name>", "MB/<account>/<name>/..."
 
 # Bank code column values (e.g. IOB "COD") that settle the mode when nothing else does
 CODE_MODES = {"CSH": CASH, "CASH": CASH, "CLR": CHEQUE, "CLG": CHEQUE, "TRF": TRANSFER}
@@ -72,17 +77,20 @@ def classify(t: Transaction) -> str:
     text = re.sub(r"\s+", " ", t.description or "").strip()
     if t.bank == yesbank.BANK and (own := yesbank.mode(t)):
         return own
+    if CANARA_IB.match(text):
+        return TRANSFER
     for mode, pattern in RULES:
         if pattern.search(text):
             return mode
     code = (t.code or "").strip().upper()
+    cheque = bool((t.cheque_no or "").strip().strip("0"))  # "0" / "000000000000": no cheque (Canara)
     if code in CODE_MODES:
-        if CODE_MODES[code] == TRANSFER and t.cheque_no:
+        if CODE_MODES[code] == TRANSFER and cheque:
             return CHEQUE  # a transfer made by cheque
         return CODE_MODES[code]
     if TRANSFER_RULE.search(text):
         return TRANSFER
-    if t.cheque_no:
+    if cheque:
         return CHEQUE
     return OTHER
 

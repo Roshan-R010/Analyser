@@ -67,6 +67,8 @@ class ReaderOptions:
     # The bank's "Cheque / Reference No" column holds both: a short number (3-8 digits) is a cheque
     # number, a long one (an IMPS / UPI reference) stays a reference
     short_ref_is_cheque: bool = False
+    # The cheque column also holds UPI / IMPS references (Canara): a number longer than this is a reference
+    cheque_max_digits: int = 0
     # Read words in drawing order (see page_geometry): long text runs on under the next column
     use_text_flow: bool = False
     # A long description prints on past its cell, through the columns to its right (IDFC)
@@ -84,6 +86,7 @@ class ReaderOptions:
                    description_spills=bool(cfg.get("description_spills", False)), y_tolerance=cfg.get("y_tolerance", 3),
                    fold_into_description=tuple(cfg.get("fold_into_description") or ()),
                    short_ref_is_cheque=bool(cfg.get("short_ref_is_cheque", False)),
+                   cheque_max_digits=int(cfg.get("cheque_max_digits", 0)),
                    use_text_flow=bool(cfg.get("use_text_flow", False)),
                    rows_split_across_pages=bool(cfg.get("rows_split_across_pages", False)),
                    grouped_balance=bool(cfg.get("grouped_balance", False)))
@@ -336,9 +339,7 @@ def _add_row(st: Statement, row: RawRow, opt: ReaderOptions) -> None:
             return
         st.warnings.append(f"{where}: row with no amount on {txn_date}: {description[:60]!r}")
 
-    ref_no, cheque_no = _cell(row, "ref_no", ""), _cell(row, "cheque_no", "")
-    if opt.short_ref_is_cheque and not cheque_no and re.fullmatch(r"\d{3,8}", ref_no):
-        ref_no, cheque_no = "", ref_no
+    ref_no, cheque_no = _ref_and_cheque(_cell(row, "ref_no", ""), _cell(row, "cheque_no", ""), opt)
 
     st.transactions.append(Transaction(
         date=txn_date,
@@ -354,6 +355,18 @@ def _add_row(st: Statement, row: RawRow, opt: ReaderOptions) -> None:
         statement_no=st.statement_no,
         page_no=row.page_no,
     ))
+
+
+def _ref_and_cheque(ref_no: str, cheque_no: str, opt: ReaderOptions) -> tuple[str, str]:
+    """Sort the reference and cheque columns into (reference, cheque number)."""
+    if opt.short_ref_is_cheque and not cheque_no and re.fullmatch(r"\d{3,8}", ref_no):
+        ref_no, cheque_no = "", ref_no
+    if opt.cheque_max_digits and re.fullmatch(r"\d+", cheque_no):
+        if not cheque_no.strip("0"):
+            cheque_no = ""
+        elif len(cheque_no.lstrip("0")) > opt.cheque_max_digits:  # "001234567890" is a cheque
+            ref_no, cheque_no = ref_no or cheque_no, ""
+    return ref_no, cheque_no
 
 
 def _money(text: str, side: str | None = None) -> Decimal:

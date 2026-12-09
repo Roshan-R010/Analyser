@@ -208,3 +208,21 @@ def test_a_lender_name_seen_once_is_only_a_possible_lender():
     assert by_name["FINANCEMOHAN"].type == POSSIBLE and by_name["ARASAN FINANCE"].type == "Private finance"
     flags = build_flags([], {}, none, loans, [])
     assert any("Paying 1 lender" in f.text for f in flags)  # the possible lender is not counted
+
+
+def test_overdraft_account_is_named_not_flagged():
+    from datetime import date
+    from decimal import Decimal as D
+    from analyser.details import read_details
+    from analyser.sections.flags import build_flags
+    from analyser.sections.returns import ReturnsSection
+    assert read_details("IFSC Code CNRB0000001\nProduct Name 2000 - MSME-OD/OCC\n").overdraft
+    assert read_details("Account Type : CASH CREDIT\n").overdraft
+    assert not read_details("Product Name SB GENERAL\nAccount Type : Current Account\n").overdraft
+    none = ReturnsSection(bounces=[], transfer_returns=[])
+    daily = {date(2026, 7, 1): D("-8000000"), date(2026, 7, 2): D("-7900000")}
+    od = build_flags([], daily, none, [], [], overdraft=True)
+    assert not any("below zero" in f.text for f in od if f.level == "high")
+    assert od[0].level == "info" and "Overdraft" in od[0].text and "80,00,000" in od[0].text
+    normal = build_flags([], daily, none, [], [])
+    assert any(f.level == "high" and "below zero" in f.text for f in normal)

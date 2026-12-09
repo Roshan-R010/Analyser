@@ -361,3 +361,33 @@ def test_bank_of_maharashtra_wording():
     assert mode("508853XXXXXX9114 628617027315 00869383") == "Card"
     # "UPI <ref>/<bank>/<NAME>/UPI": the name follows the bank code here
     assert extract_name("UPI 627400349587/CNRB/INDUMATHY R/UPI") == "INDUMATHY R"
+
+
+# Canara: internet / mobile banking transfers, and the cheque column holds "0" when there is no cheque
+@pytest.mark.parametrize("desc", [
+    "IB IFT 12345600 1111200000001 RAVI TRADERS OTH-pack",
+    "IB ITG 12345600 1111200000001 RAVI TRADERS",
+    "MB/1111100000001/ RAVI K/1111200000002/ ABC PACKAGING/ CANARA//2000000001",
+])
+def test_canara_transfers(desc):
+    assert classify(T(desc, debit="1")) == "Transfer"
+
+
+def test_all_zero_cheque_number_is_no_cheque():
+    assert classify(T("SALARY", debit="1", cheque_no="000000000000")) == "Other"
+    assert classify(T("FUND TRANSFER", credit="1", cheque_no="0")) == "Transfer"
+    tx = [T("FUND TRANSFER", credit="1", cheque_no="0"), T("CASA. Cheque Withdrawal", debit="1", cheque_no="1234567890")]
+    assign_cheques(tx)
+    assert [t.cheque_no for t in tx] == ["", "1234567890"]
+
+
+@pytest.mark.parametrize("desc,name", [
+    ("IB IFT 12345600 1111200000001 RAVI TRADERS OTH-pack", "RAVI TRADERS"),
+    ("IB IFT 12345600 1111200000001 RAVI K M Online Transaction OTH-reversal payment", "RAVI K M"),
+    ("IB IFT 12345600 110100000001 SITA DEVI Online Transaction OTH- cocomama commission", "SITA DEVI"),
+    ("IB ITG 12345600 1111200000001 RAVI TRADERS OTH", "RAVI TRADERS"),
+])
+def test_canara_transfer_remark_is_not_the_party_or_the_mode(desc, name):
+    # The sender's remark after "OTH-" says reversal / commission / salary: still a transfer to that party
+    assert classify(T(desc, debit="1")) == "Transfer"
+    assert extract_name(desc) == name
