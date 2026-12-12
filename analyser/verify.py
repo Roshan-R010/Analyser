@@ -74,13 +74,29 @@ def verify(st: Statement) -> VerifyResult:
         res.problems.append(f"Total debit read {total_dr} but statement prints {st.printed_total_debit}")
     if st.printed_total_credit is not None and st.printed_total_credit not in ok_cr:
         res.problems.append(f"Total credit read {total_cr} but statement prints {st.printed_total_credit}")
-    if st.printed_opening is not None and st.printed_opening != st.opening_balance:
+    if (st.printed_opening is not None and st.printed_opening != st.opening_balance
+            and not _opening_after_first_rows(st)):
         res.problems.append(f"Opening balance worked out as {st.opening_balance} "
                             f"but statement prints {st.printed_opening}")
     last = st.transactions[-1].balance
     if st.printed_closing is not None and last is not None and st.printed_closing != last:
         res.problems.append(f"Closing balance read {last} but statement prints {st.printed_closing}")
     return res
+
+
+def _opening_after_first_rows(st: Statement) -> bool:
+    """Tamilnad Mercantile Bank prints as "Opening Balance" the balance after the first few entries of
+    the first day. Accept it only for a bank known to do this, and only when it is exactly the balance
+    printed on one of those first-day entries (the entries themselves are still checked row by row)."""
+    if not st.opening_after_first_rows:
+        return False
+    first_day = st.transactions[0].date
+    for t in st.transactions:
+        if t.date != first_day:
+            return False
+        if t.balance == st.printed_opening:
+            return True
+    return False
 
 
 def _posting_end(tx, start: int, prev: Decimal) -> int | None:

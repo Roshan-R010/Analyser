@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from rapidfuzz import fuzz, process
 
 from analyser.enrich import modes as M
-from analyser.enrich import yesbank
+from analyser.enrich import tmb, yesbank
 from analyser.model import Transaction
 
 CASH, SELF, CHARGES, INTEREST, RETURNS, UNKNOWN = "Cash", "Self", "Charges", "Interest", "Returns", "Unknown"
@@ -286,7 +286,8 @@ def assign_parties(transactions: list[Transaction], holders: list[str],
         elif t.mode == M.RETURN:
             special = RETURNS
         else:
-            own_format = yesbank.party(t, yes_ids) if t.bank == yesbank.BANK else None
+            own_format = (yesbank.party(t, yes_ids) if t.bank == yesbank.BANK
+                          else tmb.party(t) if t.bank == tmb.BANK else None)
             if own_format is not None:
                 raw = own_format  # the bank's own layout says exactly where the name is
             elif t.mode == M.CARD and CARD_SETTLEMENT.search(t.description or ""):

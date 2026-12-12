@@ -153,7 +153,7 @@ table.loantable tbody.lender.long { break-inside: auto; }
 h2.sec { font-size: 11.5px; margin: 16px 0 6px; padding: 0 0 0 8px; border: 0; border-left: 3px solid var(--blue);
          color: var(--blue); }
 table.loantable.plain td, table.loantable.plain th { white-space: nowrap; }
-table.loantable.plain td:nth-child(3) { white-space: normal; }
+table.loantable.plain td:nth-child(2), table.loantable.plain td:nth-child(3) { white-space: normal; }
 .goodword { color: var(--good); font-weight: 600; } .warnword { color: var(--critical); font-weight: 700; }
 .flaglist .flag, .checklist .chk { display: flex; gap: 10px; padding: 5px 6px; border-bottom: 1px solid var(--line); font-size: 9.4px; }
 .flaglist .lvl, .checklist .lvl { min-width: 40px; font-size: 7.8px; font-weight: 700; text-transform: uppercase;

@@ -78,6 +78,9 @@ class Statement:
     reversal_total: Decimal = ZERO
     # Entries posted together all print one balance, the one after the last of them (Yes Bank)
     grouped_balance: bool = False
+    # The printed opening balance is the one after the first few entries of the first day, not before
+    # them (Tamilnad Mercantile Bank)
+    opening_after_first_rows: bool = False
     printed_returns: list[PrintedReturn] = field(default_factory=list)
     # Anything the reader could not read cleanly (shown in the report, never hidden)
     warnings: list[str] = field(default_factory=list)

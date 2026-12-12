@@ -1,0 +1,12 @@
+id: tmb
+name: Tamilnad Mercantile Bank
+detect:
+  header: ['\bTMBL0\d{6}\b', 'Tamilnad Mercantile', '@tmbank\.in']
+  # Checked on the last page (bank notices / footer)
+  footer: ['TAMILNAD MERCANTILE BANK']
+reader:
+  # The "Opening Balance" line is the balance after the first few entries of the first day
+  opening_after_first_rows: true
+details:
+  # "Statement for A/c 015100050312073 Between 01-09-2026 and 11-12-2026"
+  account_no: 'Statement for A/c\s*(\d{9,18})\b'
