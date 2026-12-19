@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 
-from analyser.accounts import DAY, Accounts
+from analyser.accounts import DAY, PLANS, Accounts, buyable, plan_of
 
 T0 = 1_800_000_000  # a fixed "now" (Jan 2027)
 
@@ -48,7 +48,7 @@ def test_reports_are_counted_over_the_last_thirty_days(tmp_path):
     a.record_report(6, T0 + 10 * DAY)
     assert a.reports_used(5, T0 + 11 * DAY) == 2
     assert a.reports_used(5, T0 + 31 * DAY) == 1, "a report older than 30 days frees its slot"
-    assert a.access(6, T0 + 11 * DAY).reports_used == 1
+    assert a.access(6, T0 + 11 * DAY).reports_used == 0, "without a plan nothing counts against one"
 
 
 def test_an_open_link_is_reused_until_it_is_about_to_expire(tmp_path):
@@ -62,7 +62,7 @@ def test_an_open_link_is_reused_until_it_is_about_to_expire(tmp_path):
 def test_settling_a_link_credits_its_days_exactly_once(tmp_path):
     a = accounts(tmp_path)
     a.add_link("plink_A", 5, "https://rzp.io/A", 200000, 30, expire_by=T0 + DAY, now=T0)
-    assert a.settle_link("plink_A", T0 + 100) == T0 + 100 + 30 * DAY
+    assert a.settle_link("plink_A", T0 + 100).until == T0 + 100 + 30 * DAY
     assert a.settle_link("plink_A", T0 + 200) is None, "a second check must not add another 30 days"
     assert a.access(5, T0 + 300).paid_until == T0 + 100 + 30 * DAY
     assert a.pending_links() == []
@@ -116,3 +116,62 @@ def test_the_database_file_survives_a_restart(tmp_path):
     assert accounts(tmp_path).access(5, T0).active
     with sqlite3.connect(tmp_path / "users.db") as c:
         assert c.execute("select count(*) from users").fetchone()[0] == 1
+
+
+# ---------------------------------------------------------------- reports belong to a plan's own period
+
+def test_a_plan_gives_its_reports_for_its_own_period(tmp_path):
+    a = accounts(tmp_path)
+    a.extend(5, 30, T0, plan="starter")
+    for _ in range(20):
+        a.record_report(5, T0 + DAY)
+    acc = a.access(5, T0 + 2 * DAY)
+    assert (acc.allowance, acc.reports_used, acc.reports_left) == (20, 20, 0)
+
+
+def test_buying_again_when_out_of_reports_gives_fresh_reports_now(tmp_path):
+    a = accounts(tmp_path)
+    a.extend(5, 30, T0, plan="starter")
+    for _ in range(20):
+        a.record_report(5, T0 + DAY)
+    a.add_link("plink_A", 5, "u", 89900, 30, expire_by=T0 + 11 * DAY, now=T0 + 10 * DAY, plan="starter")
+    credit = a.settle_link("plink_A", T0 + 10 * DAY)
+    assert not credit.refused and credit.until == T0 + 40 * DAY
+    assert a.access(5, T0 + 10 * DAY).reports_left == 20
+
+
+def test_the_same_or_a_smaller_plan_is_refused_while_reports_are_left(tmp_path):
+    a = accounts(tmp_path)
+    a.extend(5, 30, T0, plan="essential")
+    a.add_link("plink_A", 5, "u", 89900, 30, expire_by=T0 + 6 * DAY, now=T0 + 5 * DAY, plan="starter")
+    credit = a.settle_link("plink_A", T0 + 5 * DAY)
+    assert credit.refused and credit.tg_id == 5
+    acc = a.access(5, T0 + 5 * DAY)
+    assert acc.plan == "essential" and acc.paid_until == T0 + 30 * DAY and acc.reports_left == 60
+    assert a.pending_links() == [] and a.settle_link("plink_A", T0 + 5 * DAY) is None, "refused once, never credited later"
+    assert a.refused_links() == [("plink_A", 5, 89900)]
+
+
+def test_renewing_in_the_last_three_days_adds_after_the_end_and_keeps_reports(tmp_path):
+    a = accounts(tmp_path)
+    a.extend(5, 30, T0, plan="essential")
+    a.record_report(5, T0 + DAY)
+    a.add_link("plink_A", 5, "u", 199900, 30, expire_by=T0 + 29 * DAY, now=T0 + 28 * DAY, plan="essential")
+    credit = a.settle_link("plink_A", T0 + 28 * DAY)
+    assert credit.until == T0 + 60 * DAY
+    assert a.access(5, T0 + 28 * DAY).reports_left == 59 + 60
+
+
+def test_which_plans_can_be_bought(tmp_path):
+    a = accounts(tmp_path)
+    ids = lambda acc, now: [p.id for p in buyable(acc, now)]
+    assert ids(a.access(5, T0), T0) == ["starter", "essential", "volume"], "no plan: any"
+    a.extend(5, 30, T0, plan="starter")
+    assert ids(a.access(5, T0), T0) == ["essential", "volume"], "reports left: only bigger plans"
+    a.extend(6, 30, T0, plan="volume")
+    assert ids(a.access(6, T0), T0) == [], "the biggest plan with reports left: nothing until the end is near"
+    assert ids(a.access(6, T0 + 27 * DAY), T0 + 27 * DAY) == ["starter", "essential", "volume"], "last 3 days: any"
+    for _ in range(20):
+        a.record_report(5, T0 + DAY)
+    assert ids(a.access(5, T0 + DAY), T0 + DAY) == ["starter", "essential", "volume"], "out of reports: any"
+    assert ids(a.access(5, T0 + 31 * DAY), T0 + 31 * DAY) == ["starter", "essential", "volume"], "ended: any"

@@ -33,6 +33,10 @@ class LoadedStatement:
     file_name: str = ""
     first_page_png: bytes = field(default=b"", repr=False)  # picture of page 1 for the report
     second_reading: str = ""  # the other method(s) it took to make it add up; "" = read normally
+    # A layout no profile covers, read anyway (see new_layout): "pool:<bank whose settings fit>" or "claude"
+    new_layout: str = ""
+    suggested_profile: dict = field(default_factory=dict, repr=False)  # for the developer to check and save
+    header: str = field(default="", repr=False)  # page 1's text above the table (new layouts: to build a profile)
 
     @property
     def supported(self) -> bool:

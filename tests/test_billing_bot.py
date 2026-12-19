@@ -10,7 +10,7 @@ import pytest
 from test_tgbot import Chat
 
 from analyser import service
-from analyser.accounts import DAY, Accounts, Plan
+from analyser.accounts import DAY, PLANS, Accounts, Plan
 from analyser.frontends import tgbot
 from analyser.frontends.razorpay import PaymentLink, RazorpayError
 
@@ -25,6 +25,7 @@ class FakeRazorpay:
         self.links: dict[str, PaymentLink] = {}
         self.notes: dict[str, dict] = {}
         self.down = False
+        self.cancel_fails = False
 
     async def create_link(self, *, amount_paise, description, reference_id, expire_by, notes):
         if self.down:
@@ -43,6 +44,12 @@ class FakeRazorpay:
         l = self.links[link_id]
         self.links[link_id] = replace(l, status="paid", amount_paid=l.amount if amount is None else amount)
 
+    async def cancel_link(self, link_id):
+        if self.cancel_fails:
+            raise RazorpayError("Razorpay said 400: cannot cancel a paid link")
+        self.links[link_id] = replace(self.links[link_id], status="cancelled")
+        return self.links[link_id]
+
     def expire(self, link_id):
         self.links[link_id] = replace(self.links[link_id], status="expired")
 
@@ -50,11 +57,11 @@ class FakeRazorpay:
 class PayChat(Chat):
     """A chat with billing switched on; records buttons, pushed messages and the clock."""
 
-    def __init__(self, tmp_path, user_id=ME, plan=None, razorpay="fake", accounts=None, rp=None):
+    def __init__(self, tmp_path, user_id=ME, plans=None, razorpay="fake", accounts=None, rp=None):
         super().__init__(user_id=user_id, allowed=(OWNER,))
         self.rp = FakeRazorpay() if razorpay == "fake" and rp is None else rp
-        self.accounts = accounts or Accounts(tmp_path / "users.db")
-        self.app.bot_data.update(accounts=self.accounts, razorpay=self.rp, plan=plan or Plan())
+        self.accounts = accounts or Accounts(tmp_path / "users.db", plans=plans or PLANS)
+        self.app.bot_data.update(accounts=self.accounts, razorpay=self.rp, plans=plans or PLANS)
         self.markups, self.pushed = [], []
         self.app.bot = SimpleNamespace(send_message=AsyncMock(
             side_effect=lambda chat_id, text, **k: self.pushed.append((chat_id, text, k.get("reply_markup")))))
@@ -94,26 +101,29 @@ def clock(monkeypatch):
     return t
 
 
-def test_a_stranger_sees_the_price_and_a_pay_button(tmp_path):
+def test_a_stranger_sees_the_three_plans_as_buttons(tmp_path):
     c = PayChat(tmp_path)
     c.run(tgbot.start)
-    assert "₹2,000" in c.said[-1] and "30 days" in c.said[-1] and "100 reports" in c.said[-1]
-    assert [b.callback_data for b in c.buttons()] == ["pay"]
+    assert "30 days" in c.said[-1]
+    assert [b.callback_data for b in c.buttons()] == ["pay:starter", "pay:essential", "pay:volume"]
+    labels = " ".join(b.text for b in c.buttons())
+    for price, reports in [("₹899", "20 reports"), ("₹1,999", "60 reports"), ("₹2,199", "120 reports")]:
+        assert price in labels and reports in labels
 
 
 def test_pay_makes_one_link_for_this_person_and_reuses_it(tmp_path):
     c = PayChat(tmp_path)
-    c.tap("pay")
+    c.tap("pay:essential")
     urls = [b.url for b in c.buttons() if b.url]
     assert urls == ["https://rzp.io/plink_1"] and "check" in [b.callback_data for b in c.buttons()]
-    assert c.rp.links["plink_1"].amount == 200000 and c.rp.notes["plink_1"] == {"tg_id": str(ME)}
-    c.tap("pay")
+    assert c.rp.links["plink_1"].amount == 199900 and c.rp.notes["plink_1"] == {"tg_id": str(ME)}
+    c.tap("pay:essential")
     assert len(c.rp.links) == 1, "test mode allows only 30 links: an open one must be reused"
 
 
 def test_ive_paid_before_paying_says_not_yet(tmp_path):
     c = PayChat(tmp_path)
-    c.tap("pay")
+    c.tap("pay:essential")
     c.tap("check")
     assert "not received yet" in c.said[-1].lower()
     assert not c.accounts.access(ME, T0).active
@@ -121,7 +131,7 @@ def test_ive_paid_before_paying_says_not_yet(tmp_path):
 
 def test_ive_paid_after_paying_unlocks_for_thirty_days(tmp_path):
     c = PayChat(tmp_path)
-    c.tap("pay")
+    c.tap("pay:essential")
     c.rp.pay("plink_1")
     c.tap("check")
     assert "✓" in c.said[-1] and "Payment received" in c.said[-1]
@@ -132,7 +142,7 @@ def test_ive_paid_after_paying_unlocks_for_thirty_days(tmp_path):
 
 def test_partial_payment_does_not_unlock(tmp_path):
     c = PayChat(tmp_path)
-    c.tap("pay")
+    c.tap("pay:essential")
     c.rp.pay("plink_1", amount=100)
     c.tap("check")
     assert not c.accounts.access(ME, T0).active
@@ -140,7 +150,7 @@ def test_partial_payment_does_not_unlock(tmp_path):
 
 def test_background_check_unlocks_and_tells_the_person_once(tmp_path):
     c = PayChat(tmp_path)
-    c.tap("pay")
+    c.tap("pay:essential")
     c.rp.pay("plink_1")
     asyncio.run(tgbot.check_payments(c.app))
     asyncio.run(tgbot.check_payments(c.app))
@@ -153,7 +163,7 @@ def test_background_check_unlocks_and_tells_the_person_once(tmp_path):
 def test_someone_elses_payment_never_unlocks_me(tmp_path):
     payer = PayChat(tmp_path, user_id=ME)
     other = PayChat(tmp_path, user_id=99, accounts=payer.accounts, rp=payer.rp)
-    payer.tap("pay")
+    payer.tap("pay:essential")
     payer.rp.pay("plink_1")
     other.tap("check")
     assert not payer.accounts.access(99, T0).active and "not received yet" in other.said[-1].lower()
@@ -164,7 +174,7 @@ def test_someone_elses_payment_never_unlocks_me(tmp_path):
 
 def test_expired_links_are_closed_by_the_background_check(tmp_path):
     c = PayChat(tmp_path)
-    c.tap("pay")
+    c.tap("pay:essential")
     c.rp.expire("plink_1")
     asyncio.run(tgbot.check_payments(c.app))
     assert c.accounts.pending_links() == [] and not c.pushed
@@ -175,14 +185,14 @@ def test_when_the_plan_ends_the_bot_asks_to_renew(tmp_path, clock):
     c.accounts.extend(ME, 30, T0)
     clock["now"] = T0 + 31 * DAY
     c.run(tgbot.on_text, text="hi")
-    assert "ended on" in c.said[-1] and [b.callback_data for b in c.buttons()] == ["pay"]
+    assert "ended on" in c.said[-1] and [b.callback_data for b in c.buttons()] == ["pay:starter", "pay:essential", "pay:volume"]
 
 
-def test_renewing_early_adds_to_the_end_date(tmp_path, clock):
+def test_renewing_in_the_last_three_days_adds_to_the_end_date(tmp_path, clock):
     c = PayChat(tmp_path)
     c.accounts.extend(ME, 30, T0)
-    clock["now"] = T0 + 25 * DAY
-    c.tap("pay")
+    clock["now"] = T0 + 28 * DAY
+    c.tap("pay:essential")
     c.rp.pay("plink_1")
     c.tap("check")
     assert c.accounts.access(ME, clock["now"]).paid_until == T0 + 60 * DAY
@@ -191,7 +201,7 @@ def test_renewing_early_adds_to_the_end_date(tmp_path, clock):
 def test_razorpay_down_gives_a_plain_message(tmp_path):
     c = PayChat(tmp_path)
     c.rp.down = True
-    c.tap("pay")
+    c.tap("pay:essential")
     assert "try again" in c.said[-1].lower() and not c.accounts.pending_links()
 
 
@@ -199,7 +209,7 @@ def test_without_razorpay_keys_the_bot_stays_private(tmp_path):
     c = PayChat(tmp_path, razorpay=None)
     c.run(tgbot.start)
     assert "private" in c.said[-1] and str(ME) in c.said[-1]
-    c.tap("pay")
+    c.tap("pay:essential")
     assert "not open" in c.said[-1].lower()
 
 
@@ -216,7 +226,7 @@ def test_my_plan_shows_days_and_reports_left(tmp_path):
     c.accounts.extend(ME, 30, T0)
     c.accounts.record_report(ME, T0)
     c.run(tgbot.plan_cmd)
-    assert "1 of 100" in c.said[-1] and "active until" in c.said[-1]
+    assert "1 of 60" in c.said[-1] and "active until" in c.said[-1]
 
 
 def fake_reading(monkeypatch, tmp_path):
@@ -243,7 +253,7 @@ def test_a_sent_report_is_counted(tmp_path, monkeypatch):
 
 def test_the_report_cap_stops_the_next_report(tmp_path, monkeypatch):
     f = fake_reading(monkeypatch, tmp_path)
-    c = PayChat(tmp_path, plan=Plan(report_cap=1))
+    c = PayChat(tmp_path, plans=(Plan(report_cap=1),))
     c.accounts.extend(ME, 30, T0)
     c.accounts.record_report(ME, T0)
     c.send_pdf(f)
@@ -253,7 +263,7 @@ def test_the_report_cap_stops_the_next_report(tmp_path, monkeypatch):
 
 def test_owner_has_no_cap(tmp_path, monkeypatch):
     f = fake_reading(monkeypatch, tmp_path)
-    c = PayChat(tmp_path, user_id=OWNER, plan=Plan(report_cap=0))
+    c = PayChat(tmp_path, user_id=OWNER, plans=(Plan(report_cap=0),))
     c.send_pdf(f)
     c.run(tgbot.report)
     assert c.documents
@@ -288,17 +298,16 @@ def test_a_reminder_goes_out_three_days_before_the_end_once(tmp_path, clock):
     assert len(c.pushed) == 1 and c.pushed[0][0] == ME and "ends on" in c.pushed[0][1]
 
 
-def test_settings_come_from_the_environment(monkeypatch):
-    monkeypatch.setenv("PLAN_PRICE_INR", "2500")
-    monkeypatch.setenv("PLAN_REPORT_CAP", "100")
-    monkeypatch.delenv("PLAN_DAYS", raising=False)
-    assert tgbot.plan_from_env() == Plan(price_inr=2500, days=30, report_cap=100)
+def test_the_three_plans():
+    assert [(p.id, p.name, p.price_inr, p.days, p.report_cap) for p in PLANS] == [
+        ("starter", "Starter", 899, 30, 20), ("essential", "Essential", 1999, 30, 60),
+        ("volume", "More volume", 2199, 30, 120)]
 
 
 def test_the_payment_check_runs_in_the_background_and_stops_with_the_bot(tmp_path, monkeypatch):
     monkeypatch.setattr(tgbot, "PAYMENT_CHECK_EVERY", 0.01)
     c = PayChat(tmp_path)
-    c.tap("pay")
+    c.tap("pay:essential")
     c.rp.pay("plink_1")
 
     async def run():
@@ -332,4 +341,174 @@ def test_startup_with_payments_on_survives_a_console_without_the_rupee_sign(monk
     assert tgbot.main() == 0 and started
     console.flush()
     out = console.buffer.getvalue().decode("cp1252")
-    assert "Payments on (TEST mode)" in out and "2,000" in out
+    assert "Payments on (TEST mode)" in out and "1,999" in out
+
+
+# ---------------------------------------------------------------- three plans
+
+def test_pay_shows_the_plans_to_pick_from(tmp_path):
+    c = PayChat(tmp_path)
+    c.tap("pay")
+    assert [b.callback_data for b in c.buttons()] == ["pay:starter", "pay:essential", "pay:volume"]
+    assert not c.rp.links, "no link until a plan is picked"
+
+
+def test_paying_for_starter_gives_starter_and_its_cap(tmp_path):
+    c = PayChat(tmp_path)
+    c.tap("pay:starter")
+    assert c.rp.links["plink_1"].amount == 89900 and "₹899" in c.said[-1] and "Starter" in c.said[-1]
+    c.rp.pay("plink_1")
+    c.tap("check")
+    assert "Starter" in c.said[-1]
+    c.run(tgbot.plan_cmd)
+    assert "Starter" in c.said[-1] and "0 of 20" in c.said[-1]
+
+
+def test_each_plans_report_cap_applies(tmp_path, monkeypatch):
+    f = fake_reading(monkeypatch, tmp_path)
+    c = PayChat(tmp_path)
+    c.accounts.extend(ME, 30, T0, plan="starter")
+    for _ in range(20):
+        c.accounts.record_report(ME, T0)
+    c.send_pdf(f)
+    c.run(tgbot.report)
+    assert not c.documents and "20 reports" in c.said[-1]
+    c.accounts.extend(ME, 30, T0, plan="volume")
+    c.run(tgbot.report)
+    assert c.documents, "on More volume the cap is 120"
+
+
+def test_an_open_link_is_reused_only_for_the_same_plan(tmp_path):
+    c = PayChat(tmp_path)
+    c.tap("pay:starter")
+    c.tap("pay:starter")
+    c.tap("pay:volume")
+    assert [l.amount for l in c.rp.links.values()] == [89900, 219900]
+
+
+def test_an_upgrade_starts_now_for_30_days_and_keeps_unused_reports(tmp_path, clock):
+    c = PayChat(tmp_path)
+    c.accounts.extend(ME, 30, T0, plan="starter")
+    for _ in range(15):
+        c.accounts.record_report(ME, T0 + DAY)
+    clock["now"] = T0 + 10 * DAY
+    c.tap("pay:volume")
+    c.rp.pay("plink_1")
+    c.tap("check")
+    acc = c.accounts.access(ME, clock["now"])
+    assert acc.plan == "volume" and acc.paid_until == T0 + 40 * DAY
+    assert acc.reports_left == 125, "120 new + 5 unused from Starter"
+
+
+def test_the_paid_amount_must_be_the_plans_price(tmp_path):
+    c = PayChat(tmp_path)
+    c.tap("pay:volume")
+    c.rp.pay("plink_1", amount=89900)  # the Starter price paid on a More volume link
+    c.tap("check")
+    assert not c.accounts.access(ME, T0).active
+
+
+def test_a_reminder_offers_the_same_plan(tmp_path, clock):
+    c = PayChat(tmp_path)
+    until = c.accounts.extend(ME, 30, T0, plan="volume")
+    clock["now"] = until - 2 * DAY
+    asyncio.run(tgbot.send_reminders(c.app))
+    _, text, buttons = c.pushed[0]
+    assert "More volume" in text and [b.callback_data for row in buttons.inline_keyboard for b in row] == ["pay:volume"]
+
+
+def test_grant_can_name_a_plan_and_defaults_to_essential(tmp_path):
+    c = PayChat(tmp_path, user_id=OWNER)
+    c.args = ["55", "7", "volume"]
+    c.run(tgbot.grant)
+    c.args = ["56", "7"]
+    c.run(tgbot.grant)
+    assert c.accounts.access(55, T0).plan == "volume" and c.accounts.access(56, T0).plan == "essential"
+
+
+def test_someone_who_paid_before_plans_existed_counts_as_essential(tmp_path):
+    import sqlite3
+    db = tmp_path / "old.db"
+    with sqlite3.connect(db) as old:  # the database as it was before plans
+        old.executescript("create table users (tg_id integer primary key, paid_until integer, reminded_until integer);"
+                          f"insert into users values ({ME}, {T0 + 10 * DAY}, null);")
+    c = PayChat(tmp_path, accounts=Accounts(db))
+    c.run(tgbot.plan_cmd)
+    assert "Essential" in c.said[-1] and "of 60" in c.said[-1]
+
+
+# ---------------------------------------------------------------- one plan at a time
+
+def test_out_of_reports_the_bot_offers_every_plan(tmp_path, monkeypatch):
+    f = fake_reading(monkeypatch, tmp_path)
+    c = PayChat(tmp_path)
+    c.accounts.extend(ME, 30, T0, plan="starter")
+    for _ in range(20):
+        c.accounts.record_report(ME, T0)
+    c.send_pdf(f)
+    c.run(tgbot.report)
+    assert "all 20 reports" in c.said[-1] and "Starter" in c.said[-1]
+    assert [b.callback_data for b in c.buttons()] == ["pay:starter", "pay:essential", "pay:volume"]
+
+
+def test_buying_starter_again_after_using_it_up_gives_reports_at_once(tmp_path, monkeypatch, clock):
+    f = fake_reading(monkeypatch, tmp_path)
+    c = PayChat(tmp_path)
+    c.accounts.extend(ME, 30, T0, plan="starter")
+    for _ in range(20):
+        c.accounts.record_report(ME, T0)
+    clock["now"] = T0 + 10 * DAY
+    c.tap("pay:starter")
+    c.rp.pay("plink_1")
+    c.tap("check")
+    c.send_pdf(f)
+    c.run(tgbot.report)
+    assert c.documents
+
+
+def test_with_reports_left_my_plan_offers_only_upgrades(tmp_path):
+    c = PayChat(tmp_path)
+    c.accounts.extend(ME, 30, T0, plan="starter")
+    c.run(tgbot.plan_cmd)
+    assert [b.callback_data for b in c.buttons()] == ["pay:essential", "pay:volume"]
+
+
+def test_on_the_biggest_plan_with_reports_left_nothing_is_offered_yet(tmp_path):
+    c = PayChat(tmp_path)
+    c.accounts.extend(ME, 30, T0, plan="volume")
+    c.run(tgbot.plan_cmd)
+    assert c.buttons() == [] and "3 days" in c.said[-1]
+
+
+def test_a_second_plan_cannot_be_bought_while_one_has_reports_left(tmp_path):
+    c = PayChat(tmp_path)
+    c.accounts.extend(ME, 30, T0, plan="essential")
+    c.tap("pay:starter")
+    assert not c.rp.links and "Essential" in c.said[-1]
+    assert [b.callback_data for b in c.buttons()] == ["pay:volume"]
+
+
+def test_once_one_payment_is_in_the_other_open_links_are_cancelled(tmp_path):
+    c = PayChat(tmp_path)
+    c.tap("pay:starter")
+    c.tap("pay:essential")
+    c.rp.pay("plink_2")
+    c.tap("check")
+    assert c.rp.links["plink_1"].status == "cancelled" and c.accounts.pending_links() == []
+
+
+def test_a_payment_that_would_be_a_second_plan_is_not_added_and_the_owner_is_told(tmp_path):
+    c = PayChat(tmp_path)
+    c.app.bot_data["admin"] = OWNER
+    c.tap("pay:essential")
+    c.tap("pay:starter")
+    c.rp.pay("plink_1")
+    c.rp.pay("plink_2")
+    c.rp.cancel_fails = True  # paid before the bot could cancel it
+    c.tap("check")
+    acc = c.accounts.access(ME, T0)
+    assert acc.plan == "essential" and acc.reports_left == 60
+    to_owner = [t for who, t, _ in c.pushed if who == OWNER]
+    to_me = " ".join(c.said[-2:] + [t for who, t, _ in c.pushed if who == ME])
+    assert to_owner and "refund" in to_owner[0].lower() and str(ME) in to_owner[0]
+    assert "refund" in to_me.lower()

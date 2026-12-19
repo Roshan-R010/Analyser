@@ -68,6 +68,10 @@
 <p class="note">Statement {{ s.statement.statement_no }} added up only with a second reading method ({{ s.second_reading }}).
 No figure was changed. Compare names and a few entries with the original.</p>
 {% endfor %}
+{% for s in r.statements if s.new_layout %}
+<p class="note">Statement {{ s.statement.statement_no }}: New bank layout, {{ 'set up with AI' if s.new_layout == 'claude' else 'read automatically' }}.
+Every figure comes from the PDF and every balance adds up; check the name and a few entries.</p>
+{% endfor %}
 
 {% if suspicion_page.blocks %}
 <h2 class="sec">Where it does not add up</h2>

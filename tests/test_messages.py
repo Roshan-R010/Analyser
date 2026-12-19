@@ -24,6 +24,7 @@ def test_paying_messages_are_short(tmp_path):
     c = PayChat(tmp_path)
     c.run(tgbot.start)
     c.tap("pay")
+    c.tap("pay:starter")
     c.tap("check")
     c.rp.pay("plink_1")
     c.tap("check")
@@ -61,7 +62,7 @@ def test_report_messages_are_short(tmp_path, monkeypatch):
 
 def test_limit_and_expiry_messages_are_short(tmp_path, monkeypatch):
     f = fake_reading(monkeypatch, tmp_path)
-    c = PayChat(tmp_path, plan=Plan(report_cap=0))
+    c = PayChat(tmp_path, plans=(Plan(report_cap=0),))
     c.accounts.extend(ME, 30, tgbot.now())
     c.send_pdf(f)
     c.run(tgbot.report)

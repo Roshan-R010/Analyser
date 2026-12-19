@@ -77,3 +77,11 @@ def test_a_strange_link_id_is_never_put_in_the_url():
 
 def test_test_mode_is_known_from_the_key():
     assert Razorpay("rzp_test_abc", "s").test_mode and not Razorpay("rzp_live_abc", "s").test_mode
+
+
+def test_cancelling_a_link_posts_to_its_cancel_address():
+    rp, seen = client(lambda r: httpx.Response(200, json=link_json(status="cancelled")))
+    link = asyncio.run(rp.cancel_link("plink_X1"))
+    assert link.closed and seen[0].method == "POST" and str(seen[0].url).endswith("/payment_links/plink_X1/cancel")
+    with pytest.raises(RazorpayError):
+        asyncio.run(rp.cancel_link("../x"))

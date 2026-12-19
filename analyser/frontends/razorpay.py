@@ -69,6 +69,12 @@ class Razorpay:
                 "notify": {"sms": False, "email": False}, "reminder_enable": False, "notes": notes}
         return self._link(await self._call("POST", "/payment_links", body))
 
+    async def cancel_link(self, link_id: str) -> PaymentLink:
+        """Close an unpaid link so it can no longer be paid. Razorpay refuses once it is paid."""
+        if not LINK_ID.fullmatch(link_id):
+            raise RazorpayError("not a payment link id")
+        return self._link(await self._call("POST", f"/payment_links/{link_id}/cancel"))
+
     async def fetch_link(self, link_id: str) -> PaymentLink:
         if not LINK_ID.fullmatch(link_id):
             raise RazorpayError("not a payment link id")

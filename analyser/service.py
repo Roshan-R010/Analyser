@@ -43,12 +43,59 @@ class ReportResult:
     all_checks_ok: bool
 
 
-def read_file(path: str | Path, password: str | None = None) -> FileOutcome:
+def read_file(path: str | Path, password: str | None = None, layout_reader=None) -> FileOutcome:
     """Read and balance-check one statement.
 
     Balances add up: OK. A known bank layout whose balances don't add up: SUSPICIOUS (it goes into the
-    report, marked). An unknown bank or a layout we cannot read: REJECTED, never put in a report."""
-    path = Path(path)
+    report, marked). An unknown bank or a layout we cannot read: tried again with our other banks'
+    settings, then with Claude naming the columns (layout_reader, when given: see new_layout); OK only
+    when every balance adds up, else REJECTED, never put in a report."""
+    outcome = _read_known(Path(path), password)
+    if outcome.status != REJECTED:
+        return outcome
+    return _read_new_layout(Path(path), password, layout_reader) or outcome
+
+
+def _read_new_layout(path: Path, password: str | None, layout_reader) -> FileOutcome | None:
+    """Step 2a (free, our banks' settings), then 2b (Claude names the columns). None: neither worked."""
+    from analyser.new_layout import (
+        CLAUDE_NOTE,
+        POOL_NOTE,
+        build_profile,
+        fill_details,
+        first_page_text,
+        load_new_layout,
+    )
+
+    def done(loaded: LoadedStatement, note: str) -> FileOutcome:
+        loaded.suggested_profile = build_profile(loaded)  # sent to the developer with the PDF
+        return _ok(path, loaded, note)
+
+    try:
+        loaded = load_new_layout(path, password, with_picture=True)
+        if loaded is not None:
+            if not loaded.statement.account_holder and layout_reader is not None:
+                hint = layout_reader.read(first_page_text(path, password))
+                if hint is not None:
+                    fill_details(loaded, hint)
+            return done(loaded, POOL_NOTE)
+        if layout_reader is None:
+            return None
+        hint = layout_reader.read(first_page_text(path, password))
+        loaded = load_new_layout(path, password, hint, with_picture=True) if hint is not None else None
+        return done(loaded, CLAUDE_NOTE) if loaded is not None else None
+    except Exception:  # never worse than the plain refusal
+        return None
+
+
+def _ok(path: Path, loaded: LoadedStatement, note: str) -> FileOutcome:
+    st = loaded.statement
+    when = f" · {st.period_from:%d %b %Y} to {st.period_to:%d %b %Y}" if st.period_from and st.period_to else ""
+    return FileOutcome(OK, path.name, f"{st.bank.upper()}{when} · {len(st.transactions)} entries, every balance "
+                                      f"adds up.\n{note}", loaded)
+
+
+def _read_known(path: Path, password: str | None) -> FileOutcome:
     try:
         loaded = load_statement(path, password, with_picture=True, known_only=True)
     except UnknownFormat:

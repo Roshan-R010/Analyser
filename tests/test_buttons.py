@@ -90,7 +90,7 @@ def test_tapping_make_report_sends_the_report(tmp_path, monkeypatch):
 def test_tapping_make_report_still_needs_a_plan(tmp_path, monkeypatch):
     c = PayChat(tmp_path)  # not an owner, never paid
     c.tap("report")
-    assert not c.documents and "Pay" in c.buttons()[0].text
+    assert not c.documents and c.buttons()[0].callback_data.startswith("pay:")
 
 
 def test_add_another_asks_for_the_next_pdf(tmp_path):
@@ -101,7 +101,7 @@ def test_add_another_asks_for_the_next_pdf(tmp_path):
 
 def test_paying_hands_over_the_menu(tmp_path):
     c = PayChat(tmp_path)
-    c.tap("pay")
+    c.tap("pay:essential")
     c.rp.pay("plink_1")
     asyncio.run(tgbot.check_payments(c.app))
     assert isinstance(c.pushed[0][2], ReplyKeyboardMarkup)

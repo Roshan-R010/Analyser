@@ -76,6 +76,8 @@ class ReaderOptions:
     description_spills: bool = False
     # One printed totals summary per statement: add them all up when several are merged into one PDF
     totals_per_section: bool = False
+    # Heading names of a bank we have no profile for (see layout.heading_rules), to find its heading row
+    heading_names: tuple[str, ...] = ()
 
     @classmethod
     def from_profile(cls, raw: dict | None) -> "ReaderOptions":
@@ -91,7 +93,8 @@ class ReaderOptions:
                    use_text_flow=bool(cfg.get("use_text_flow", False)),
                    rows_split_across_pages=bool(cfg.get("rows_split_across_pages", False)),
                    grouped_balance=bool(cfg.get("grouped_balance", False)),
-                   opening_after_first_rows=bool(cfg.get("opening_after_first_rows", False)))
+                   opening_after_first_rows=bool(cfg.get("opening_after_first_rows", False)),
+                   heading_names=tuple(cfg.get("headings") or ()))
 
 
 @dataclass
@@ -123,7 +126,7 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
         geo = geometries[page_no - 1] if geometries else page_geometry(page, options.y_tolerance, options.use_text_flow)
         if options.totals_per_section:
             page_texts.append("\n".join(ln.text for ln in geo.lines))
-        found = find_table(geo, options.extra_columns)
+        found = find_table(geo, options.extra_columns, options.heading_names)
         if found:
             for c in found.columns:
                 if c.field in options.fold_into_description:
