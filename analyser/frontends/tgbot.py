@@ -754,18 +754,19 @@ def main() -> int:
         print("Set TELEGRAM_BOT_TOKEN (in .env). Make a bot with @BotFather on Telegram to get one.")
         return 2
     ids = parse_allowed(os.environ.get("ALLOWED_USERS"))
-    if not ids:
-        print("ALLOWED_USERS is empty: nobody can use the bot yet. Start it, send /myid to it, "
-              "then put that number in .env as ALLOWED_USERS=...")
     accounts = Accounts(root / "data" / "users.db")
     key_id, key_secret = os.environ.get("RAZORPAY_KEY_ID", "").strip(), os.environ.get("RAZORPAY_KEY_SECRET", "").strip()
     razorpay = Razorpay(key_id, key_secret) if key_id and key_secret else None
     plan = plan_from_env()
     if razorpay:
         mode = "TEST mode" if razorpay.test_mode else "LIVE"
-        print(f"Payments on ({mode}): ₹{plan.price_inr:,} for {plan.days} days, up to {plan.report_cap} reports.")
+        # console lines stay plain ASCII: a Windows console cannot print the rupee sign
+        print(f"Payments on ({mode}): Rs {plan.price_inr:,} for {plan.days} days, up to {plan.report_cap} reports.")
     else:
         print("Payments off (no RAZORPAY_KEY_ID/RAZORPAY_KEY_SECRET): owners and /grant only.")
+        if not ids:
+            print("ALLOWED_USERS is empty, so nobody can use the bot. Send /myid to it, then put that number "
+                  "in .env as ALLOWED_USERS=...")
     admin_id = os.environ.get("ADMIN_ID", "").strip()
     admin = int(admin_id) if admin_id.isdigit() else (next(iter(ids)) if len(ids) == 1 else None)
     print(f"Unreadable statements go to {admin}." if admin else

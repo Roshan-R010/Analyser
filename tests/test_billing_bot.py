@@ -314,3 +314,22 @@ def test_the_payment_check_runs_in_the_background_and_stops_with_the_bot(tmp_pat
     task = asyncio.run(run())
     assert c.pushed and "Payment received" in c.pushed[0][1]
     assert task.cancelled() or task.done()
+
+
+def test_startup_with_payments_on_survives_a_console_without_the_rupee_sign(monkeypatch):
+    """Windows consoles (cp1252) cannot print ₹: the start-up lines once crashed the bot there."""
+    import io
+    import sys
+    console = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", console)
+    monkeypatch.setattr(tgbot, "load_env_file", lambda path: None)
+    monkeypatch.setattr(tgbot, "Accounts", lambda path: None)
+    for k, v in {"TELEGRAM_BOT_TOKEN": "123:abc", "ALLOWED_USERS": "", "ADMIN_ID": "",
+                 "RAZORPAY_KEY_ID": "rzp_test_x", "RAZORPAY_KEY_SECRET": "s"}.items():
+        monkeypatch.setenv(k, v)
+    started = []
+    monkeypatch.setattr(tgbot, "build_app", lambda *a, **k: SimpleNamespace(run_polling=lambda **kw: started.append(a)))
+    assert tgbot.main() == 0 and started
+    console.flush()
+    out = console.buffer.getvalue().decode("cp1252")
+    assert "Payments on (TEST mode)" in out and "2,000" in out
