@@ -1,17 +1,35 @@
 """Telegram front door: people send statement PDFs, the bot sends back the report PDF.
 
 Chat flow
-    /start            what to do
-    send PDF(s)       one or more statements of ONE borrower; asks for the password if a file has one
+    /start            what to do, and the menu under the chat (Make report, Start over, My plan, Help)
+    send PDF(s)       one or more statements of ONE borrower, one by one or all at once. Locked files are
+                      queued and their passwords asked one at a time; the last password that worked is tried first
     /report           makes the report from the statements sent so far
     /clear            forget everything sent so far
-    /myid             shows your Telegram id (to be added to ALLOWED_USERS)
+    /myid             shows your Telegram id
+    /plan             your plan: days left, reports used, pay or renew
+    /grant ID DAYS    owner only: give someone free days
+    /notify ID        owner only: tell someone the format of their statement now works
+
+Statements the reader cannot handle
+    * They go to the developer (ADMIN_ID, or the only owner), as an unlocked copy: never with the password.
+      The customer is told; nothing stays on the server. The welcome says so.
+
+Paying
+    * ALLOWED_USERS are owners: always free. Everyone else needs a paid plan (accounts.py, data/users.db).
+    * Pay makes a Razorpay payment link for that person; the bot asks Razorpay whether it was paid, on the
+      I've-paid button and every PAYMENT_CHECK_EVERY seconds, so the server needs no public address.
+    * Without RAZORPAY_KEY_ID/RAZORPAY_KEY_SECRET the bot stays private: owners and /grant only.
 
 Safety
-    * Only Telegram ids in ALLOWED_USERS may use it. With none listed, nobody can.
-    * Statements are kept in a private temp folder only until the report is sent (or /clear), then deleted.
-    * Passwords are used once to open the file, never stored, and the message that carried it is deleted.
-    * The log holds ids and events, never statement contents.
+    * Only owners and people with a running plan may use it.
+    * Statements are kept in a private temp folder only until the report is sent (or Start over), then deleted.
+    * A password is kept in memory for this chat only (to open the borrower's other statements), never written
+      down, and the message that carried it is deleted. /clear and a sent report forget it.
+    * Files are saved as 1.pdf, 2.pdf: the name the person sent stays in memory only, never on disk or in the log.
+    * Statements untouched for SESSION_IDLE are deleted, and so are folders a crash left behind.
+    * The log holds ids and events. Errors are logged as their type and our code's stack, never their message,
+      which could quote a line of a statement.
 """
 from __future__ import annotations
 
@@ -19,17 +37,24 @@ import asyncio
 import logging
 import os
 import shutil
+import sys
 import tempfile
+import time
+import traceback
+from datetime import datetime, timedelta, timezone
 from logging.handlers import RotatingFileHandler
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from telegram import Update
-from telegram.error import NetworkError, TimedOut
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
 from telegram.constants import ChatAction
-from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.error import Forbidden, NetworkError, TelegramError, TimedOut
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from analyser import service
+from analyser.accounts import Accounts, Plan
+from analyser.frontends.razorpay import Razorpay, RazorpayError
+from analyser.unlock import save_unlocked
 
 log = logging.getLogger("tgbot")
 
@@ -39,13 +64,24 @@ MAX_PASSWORD_TRIES = 3
 SEND_TIMEOUT = 180  # seconds to upload a report: a 2-3 MB PDF over a slow line needs far more than the default 5-20
 SEND_TRIES = 2
 PROGRESS_EVERY = 60  # seconds between "still working" messages while a statement or report is made
+PAYMENT_CHECK_EVERY = 60  # seconds between asking Razorpay about unpaid links (and sending reminders)
+LINK_LIFETIME = 2 * 86_400  # a payment link stays payable for 2 days; Razorpay needs at least 15 minutes
+REMIND_DAYS = 3
+SESSION_IDLE = 3600  # seconds: statements nobody touched for an hour are deleted
+IST = timezone(timedelta(hours=5, minutes=30))
 BUSY = asyncio.Semaphore(1)  # reading and printing are heavy: one at a time, everyone else waits their turn
 
+MENU_REPORT, MENU_CLEAR, MENU_PLAN, MENU_HELP = "📄 Make report", "🔄 Start over", "💳 My plan", "❓ Help"
+MENU = ReplyKeyboardMarkup([[MENU_REPORT, MENU_CLEAR], [MENU_PLAN, MENU_HELP]], resize_keyboard=True,
+                           is_persistent=True)  # the buttons that stay under the chat
+AFTER_STATEMENT = InlineKeyboardMarkup([[InlineKeyboardButton(MENU_REPORT, callback_data="report"),
+                                         InlineKeyboardButton("➕ Add another", callback_data="more")]])
+
 HELP = (
-    "StatementSense reads bank statements and makes a lending report.\n\n"
-    f"Send me bank statement PDFs of one borrower (up to {MAX_FILES}), then send /report.\n\n"
-    "If a statement has a password I will ask for it. I use it once and delete your message.\n"
-    "/clear starts again · /myid shows your Telegram id"
+    "StatementSense turns bank statements into a lending report.\n"
+    f"Send the PDFs of one borrower (up to {MAX_FILES}), then tap {MENU_REPORT}.\n"
+    "Locked PDF? I ask for the password once and delete your message.\n"
+    "Files I can't read yet go to our developer to add support."
 )
 
 
@@ -78,7 +114,15 @@ class Session:
     folder: Path
     files: list[service.FileOutcome] = field(default_factory=list)  # statements that read fine
     waiting: Path | None = None  # a password-protected file waiting for its password
+    queue: list[Path] = field(default_factory=list)  # files that arrived while a password was awaited
     tries: int = 0
+    password: str | None = None  # the last password that worked: statements of one borrower usually share it
+    names: dict[str, str] = field(default_factory=dict)  # "2.pdf" -> the name it was sent with (memory only)
+    count: int = 0
+    touched: int = 0
+
+    def shown(self, stored: str) -> str:
+        return self.names.get(stored, stored)
 
     def close(self) -> None:
         shutil.rmtree(self.folder, ignore_errors=True)
@@ -88,7 +132,34 @@ def session_of(context: ContextTypes.DEFAULT_TYPE) -> Session:
     s = context.user_data.get("session")
     if s is None:
         s = context.user_data["session"] = Session(folder=Path(tempfile.mkdtemp(prefix="stmt_")))
+    s.touched = now()
     return s
+
+
+def sweep(app) -> None:
+    """Delete statements nobody touched for SESSION_IDLE, and stmt_ folders a crash or restart left behind."""
+    t, live = now(), set()
+    turns = app.bot_data.get("turns", {})
+    for user_id, data in list(getattr(app, "user_data", {}).items()):
+        s = data.get("session")
+        if s is None:
+            continue
+        busy = turns.get(user_id)
+        if t - s.touched > SESSION_IDLE and not (busy and busy.locked()):
+            data.pop("session", None)
+            s.close()
+            data["expired"] = True
+            log.info("idle statements of %s deleted", user_id)
+        else:
+            live.add(s.folder)
+    for folder in Path(tempfile.gettempdir()).glob("stmt_*"):
+        try:
+            stale = time.time() - folder.stat().st_mtime > SESSION_IDLE
+        except OSError:
+            continue
+        if folder.is_dir() and folder not in live and stale:
+            shutil.rmtree(folder, ignore_errors=True)
+            log.info("leftover statement folder removed")
 
 
 def end_session(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -108,25 +179,63 @@ def in_turn(handler):
         lock = locks.setdefault(user, asyncio.Lock())
         doc = update.message.document if update.message else None
         if lock.locked() and doc:  # a second file sent with the first: say so now, not after minutes of silence
-            await update.message.reply_text(f"Queued {doc.file_name or 'your statement'}: "
-                                            "I will read it as soon as the one before it is done.")
+            context.user_data.setdefault("announced", set()).add(id(doc))
+            await update.message.reply_text(f"Queued {doc.file_name or 'your statement'}. I'll read it after the current one.")
         async with lock:
             await handler(update, context)
     wrapped.__name__ = wrapped.__qualname__ = handler.__name__
+    wrapped.__wrapped__ = handler  # to call it from a handler that already holds this person's turn
     wrapped.__doc__ = handler.__doc__
     return wrapped
 
 
 # ---------------------------------------------------------------- guards
 
+def now() -> int:
+    return int(time.time())
+
+
+def date_text(ts: int) -> str:
+    return datetime.fromtimestamp(ts, IST).strftime("%d %b %Y").lstrip("0")
+
+
+def is_owner(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    return is_allowed(user_id, context.application.bot_data["allowed"])
+
+
+def _plan(context) -> Plan:
+    return context.application.bot_data.get("plan") or Plan()
+
+
+def pay_button(plan: Plan, label: str = "Pay") -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton(f"{label} ₹{plan.price_inr:,}", callback_data="pay")]])
+
+
+def paywall(user_id: int, context) -> tuple[str, InlineKeyboardMarkup | None]:
+    """What someone without a running plan is told, and the button that lets them pay."""
+    data = context.application.bot_data
+    if not data.get("razorpay"):
+        return f"Sorry, this bot is private. Ask its owner to add your id: {user_id}", None
+    plan = _plan(context)
+    offer = f"₹{plan.price_inr:,} for {plan.days} days, up to {plan.report_cap} reports."
+    acc = data["accounts"].access(user_id, now())
+    if acc.paid_until is not None:
+        return f"Your plan ended on {date_text(acc.paid_until)}.\nRenew: {offer}", pay_button(plan, "Renew")
+    return ("StatementSense turns bank statements into a lending report.\n\n"
+            f"Plan: {offer}\nTap Pay to start."), pay_button(plan)
+
+
 async def allowed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     user = update.effective_user
-    if user and is_allowed(user.id, context.application.bot_data["allowed"]):
+    if user and is_owner(user.id, context):
+        return True
+    accounts: Accounts | None = context.application.bot_data.get("accounts")
+    if user and accounts and accounts.access(user.id, now()).active:
         return True
     log.info("refused user %s", user.id if user else "?")
     if update.effective_message:
-        await update.effective_message.reply_text(
-            f"Sorry, this bot is private. Ask its owner to add your id: {user.id if user else '?'}")
+        text, buttons = paywall(user.id if user else 0, context)
+        await update.effective_message.reply_text(text, reply_markup=buttons)
     return False
 
 
@@ -141,7 +250,7 @@ async def _with_progress(update: Update, doing: str, work):
             await asyncio.sleep(PROGRESS_EVERY)
             minutes += PROGRESS_EVERY / 60
             try:
-                await update.message.reply_text(f"Still {doing}… {max(1, round(minutes))} min so far. Please wait.")
+                await update.effective_message.reply_text(f"Still {doing}… {max(1, round(minutes))} min so far.")
                 await update.effective_chat.send_action(ChatAction.TYPING)
             except (TimedOut, NetworkError):  # a lost "please wait" must never stop the real work
                 log.warning("progress message to %s not delivered", update.effective_user.id)
@@ -157,33 +266,234 @@ async def _with_progress(update: Update, doing: str, work):
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if await allowed(update, context):
-        await update.message.reply_text(HELP)
+        await update.effective_message.reply_text(HELP, reply_markup=MENU)
+
+
+async def on_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A tap on the menu under the chat. Registered before the text handler, so a tap is never taken
+    for a statement password."""
+    action = {MENU_REPORT: report, MENU_CLEAR: clear, MENU_PLAN: plan_cmd, MENU_HELP: start}.get(update.message.text)
+    if action:
+        await action(update, context)
 
 
 async def myid(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(f"Your Telegram id: {update.effective_user.id}")
 
 
+async def plan_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _show_plan(update, context)
+
+
+async def _show_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id
+    reply = update.effective_message.reply_text
+    if is_owner(user_id, context):
+        await reply("You're an owner: free, no limit.")
+        return
+    accounts: Accounts | None = context.application.bot_data.get("accounts")
+    acc = accounts.access(user_id, now()) if accounts else None
+    if not acc or not acc.active:
+        text, buttons = paywall(user_id, context)
+        await reply(text, reply_markup=buttons)
+        return
+    plan = _plan(context)
+    buttons = pay_button(plan, "Renew early") if context.application.bot_data.get("razorpay") else None
+    await reply(f"✓ Plan active until {date_text(acc.paid_until)}.\n"
+                f"Reports: {acc.reports_used} of {plan.report_cap} used (last 30 days).", reply_markup=buttons)
+
+
+@in_turn
+async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Pay, I've paid, and My plan: open to everyone, since people must be able to pay before they have access."""
+    query = update.callback_query
+    await query.answer()
+    if query.data == "pay":
+        await _pay(update, context)
+    elif query.data == "check":
+        await _check(update, context)
+    elif query.data == "plan":
+        await _show_plan(update, context)
+    elif query.data == "report":
+        await report.__wrapped__(update, context)  # this handler already holds the person's turn
+    elif query.data == "more":
+        await update.effective_message.reply_text("Send the next statement PDF.")
+
+
+async def _pay(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    data = context.application.bot_data
+    razorpay: Razorpay | None = data.get("razorpay")
+    reply = update.effective_message.reply_text
+    if not razorpay:
+        await reply("Payments are not open yet. Ask the owner for access.")
+        return
+    accounts: Accounts = data["accounts"]
+    plan, user_id, t = _plan(context), update.effective_user.id, now()
+    link = accounts.open_link(user_id, t)
+    if link is None:
+        expire_by = t + LINK_LIFETIME
+        try:
+            made = await razorpay.create_link(amount_paise=plan.price_paise,
+                                              description=f"StatementSense, {plan.days} days",
+                                              reference_id=f"ss-{user_id}-{t}", expire_by=expire_by,
+                                              notes={"tg_id": str(user_id)})
+        except RazorpayError as e:
+            log.warning("payment link for %s failed: %s", user_id, e)
+            await reply("Couldn't open the payment page. Try again in a minute.")
+            return
+        accounts.add_link(made.id, user_id, made.short_url, plan.price_paise, plan.days, expire_by, t)
+        log.info("payment link %s made for %s", made.id, user_id)
+        url = made.short_url
+    else:
+        url = link.short_url
+    test = "\n(Test mode: no real money is taken.)" if razorpay.test_mode else ""
+    await reply(f"Pay ₹{plan.price_inr:,} on the Razorpay page, then tap I've paid.{test}",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open payment page", url=url)],
+                                                   [InlineKeyboardButton("I've paid", callback_data="check")]]))
+
+
+async def _settle(context_or_app, link) -> int | None:
+    """Ask Razorpay about one of our links. Paid in full: credit it (once). Closed: stop asking.
+    Returns the new end date when this call credited the payment."""
+    data = context_or_app.bot_data
+    try:
+        remote = await data["razorpay"].fetch_link(link.id)
+    except RazorpayError as e:
+        log.warning("payment check %s failed: %s", link.id, e)
+        return None
+    if remote.paid and remote.amount_paid >= link.amount:  # our own record of the price, not Razorpay's
+        until = data["accounts"].settle_link(link.id, now())
+        if until:
+            log.info("payment %s credited to %s", link.id, link.tg_id)
+        return until
+    if remote.closed:
+        data["accounts"].close_link(link.id, remote.status)
+    return None
+
+
+def paid_text(until: int) -> str:
+    return f"✓ Payment received. Plan active until {date_text(until)}.\nSend your statement PDFs to start."
+
+
+async def _check(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    data = context.application.bot_data
+    reply = update.effective_message.reply_text
+    user_id = update.effective_user.id
+    if not data.get("razorpay"):
+        await reply("Payments are not open yet. Ask the owner for access.")
+        return
+    credited = None
+    for link in data["accounts"].links_of(user_id):  # only this person's own links
+        credited = await _settle(context.application, link) or credited
+    if credited:
+        await reply(paid_text(credited), reply_markup=MENU)
+        return
+    acc = data["accounts"].access(user_id, now())
+    if acc.active:
+        await reply(f"✓ Plan active until {date_text(acc.paid_until)}.")
+    else:
+        await reply("Payment not received yet.\nJust paid? Give it a minute. I'll message you when it arrives.")
+
+
+async def _push(bot, user_id: int, text: str, buttons=None) -> None:
+    """A message the person did not ask for (payment arrived, plan ending). Never breaks the caller."""
+    try:
+        await bot.send_message(chat_id=user_id, text=text, reply_markup=buttons)
+    except Forbidden:
+        log.info("user %s has blocked the bot", user_id)
+    except (TimedOut, NetworkError):
+        log.warning("message to %s not delivered", user_id)
+
+
+async def check_payments(app) -> None:
+    """Credit every unpaid link Razorpay now says is paid, and tell its owner."""
+    data = app.bot_data
+    if not (data.get("razorpay") and data.get("accounts")):
+        return
+    for link in data["accounts"].pending_links():
+        until = await _settle(app, link)
+        if until:
+            await _push(app.bot, link.tg_id, paid_text(until), MENU)
+
+
+async def send_reminders(app) -> None:
+    data = app.bot_data
+    accounts: Accounts | None = data.get("accounts")
+    if not accounts:
+        return
+    plan = data.get("plan") or Plan()
+    buttons = pay_button(plan, "Renew") if data.get("razorpay") else None
+    for user_id, until in accounts.due_reminders(now(), REMIND_DAYS):
+        await _push(app.bot, user_id, f"Your plan ends on {date_text(until)}.\n"
+                    f"Renew now: {plan.days} days are added after that date.", buttons)
+        accounts.mark_reminded(user_id, until)
+
+
+async def _billing_loop(app) -> None:
+    """Every minute: payments and reminders (when payments are on), and deleting idle statements."""
+    while True:
+        for job in (check_payments, send_reminders):
+            try:
+                await job(app)
+            except Exception as e:
+                log.error("%s failed\n%s", job.__name__, stack_only(e))
+        try:
+            sweep(app)
+        except Exception as e:
+            log.error("sweep failed\n%s", stack_only(e))
+        await asyncio.sleep(PAYMENT_CHECK_EVERY)
+
+
+async def grant(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Owner only: /grant ID DAYS gives someone free days (a demo, a goodwill gift)."""
+    user_id = update.effective_user.id
+    if not is_owner(user_id, context):
+        log.info("refused /grant from %s", user_id)
+        return
+    accounts: Accounts | None = context.application.bot_data.get("accounts")
+    args = context.args or []
+    if not accounts or len(args) != 2 or not args[0].isdigit() or not args[1].isdigit() or not 0 < int(args[1]) <= 366:
+        await update.message.reply_text("Use: /grant ID DAYS   for example /grant 12345678 30")
+        return
+    who, days = int(args[0]), int(args[1])
+    until = accounts.extend(who, days, now())
+    log.info("owner %s granted %s days to %s", user_id, days, who)
+    await _push(context.bot, who, f"✓ You've been given {days} days of StatementSense, until {date_text(until)}.\n"
+                                  "Send your statement PDFs to start.", MENU)
+    await update.message.reply_text(f"Done: {who} now has access until {date_text(until)}.")
+
+
 @in_turn
 async def clear(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if await allowed(update, context):
         end_session(context)
-        await update.message.reply_text("Cleared. Send the statements when you are ready.")
+        await update.effective_message.reply_text("Cleared. Send statements when ready.")
 
 
 @in_turn
 async def report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await allowed(update, context):
         return
+    expired = context.user_data.pop("expired", False)
     s = session_of(context)
     if s.waiting:
-        await update.message.reply_text("I am still waiting for the password of the last statement.")
+        await update.effective_message.reply_text("Still waiting for the password of the last statement.")
+        return
+    if not s.files and expired:
+        await update.effective_message.reply_text(
+            f"Your statements were deleted after {SESSION_IDLE // 3600} hour unused, for privacy.\nSend them again.")
         return
     if not s.files:
-        await update.message.reply_text("Send me at least one statement PDF first.")
+        await update.effective_message.reply_text("Send at least one statement PDF first.")
         return
-    await update.message.reply_text(f"Making the report from {len(s.files)} statement(s). "
-                                    "This takes 1–2 minutes, I will tell you while it runs…")
+    user_id = update.effective_user.id
+    accounts: Accounts | None = context.application.bot_data.get("accounts")
+    cap = _plan(context).report_cap
+    if accounts and not is_owner(user_id, context) and accounts.reports_used(user_id, now()) >= cap:
+        await update.effective_message.reply_text(f"Limit reached: {cap} reports in the last 30 days.\n"
+                                        "A slot frees up 30 days after each report.")
+        return
+    await update.effective_message.reply_text(f"Making the report from {len(s.files)} statement(s). Takes 1–2 min.")
     await update.effective_chat.send_action(ChatAction.UPLOAD_DOCUMENT)
     out = s.folder / "report.pdf"
     delivered = False
@@ -192,13 +502,15 @@ async def report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             result = await _with_progress(update, "making the report",
                                           asyncio.to_thread(service.make_report, [f.loaded for f in s.files], out))
         delivered = await _send_report(update, result)
+        if delivered and accounts:
+            accounts.record_report(user_id, now())
         if not delivered:
-            await update.message.reply_text(
-                "The report is ready but Telegram did not take the upload (a slow or unstable connection). "
-                "Send /report to try again. Your statements are kept until it goes through or you send /clear.")
+            await update.effective_message.reply_text(
+                f"The report is ready, but the upload failed (slow connection).\n"
+                f"Tap {MENU_REPORT} to try again. Your statements are kept.")
     except Exception:
-        log.exception("report failed for %s", update.effective_user.id)
-        await update.message.reply_text("Sorry, something went wrong while making the report. Nothing was saved.")
+        log.error("report failed for %s\n%s", update.effective_user.id, stack_only(sys.exc_info()[1]))
+        await update.effective_message.reply_text(f"Something went wrong making the report. Nothing was saved.\nTap {MENU_CLEAR} and send the statements again.")
         delivered = True  # nothing to retry: start clean
     finally:
         if delivered:
@@ -210,7 +522,7 @@ async def _send_report(update: Update, result: service.ReportResult) -> bool:
     for attempt in range(1, SEND_TRIES + 1):
         try:
             with result.pdf.open("rb") as fh:
-                await update.message.reply_document(
+                await update.effective_message.reply_document(
                     fh, filename="Statement analysis.pdf", caption=result.summary[:1000],
                     read_timeout=SEND_TIMEOUT, write_timeout=SEND_TIMEOUT, connect_timeout=30, pool_timeout=30)
             log.info("report sent to %s", update.effective_user.id)
@@ -222,34 +534,99 @@ async def _send_report(update: Update, result: service.ReportResult) -> bool:
 
 # ---------------------------------------------------------------- statements and passwords
 
-async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, password: str | None) -> None:
+async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, password: str | None,
+                remembered: bool = False) -> None:
     s = session_of(context)
     async def read():
         async with BUSY:  # another person's statement may be ahead in the queue: the messages cover that wait too
             return await asyncio.to_thread(service.read_file, path, password)
     outcome = await _with_progress(update, "reading the statement", read())
+    name = s.shown(outcome.name)
+    number = Path(outcome.name).stem
+    pos = f" ({number} of {s.count})" if s.count > 1 and number.isdigit() else ""
     if outcome.status == service.NEEDS_PASSWORD:
         s.waiting, s.tries = path, 0
-        await update.message.reply_text(f"{outcome.name} needs a password. Send it as your next message "
-                                        "(I will delete that message).")
+        await update.effective_message.reply_text(f"🔒 {name}{pos} is locked.\nSend its password. I'll delete your message.")
+    elif outcome.status == service.WRONG_PASSWORD and remembered:
+        s.password, s.waiting, s.tries = None, path, 0  # its own password, and all three tries for it
+        await update.effective_message.reply_text(f"🔒 {name}{pos} has a different password.\nSend it. I'll delete your message.")
     elif outcome.status == service.WRONG_PASSWORD:
         s.tries += 1
         if s.tries >= MAX_PASSWORD_TRIES:
             s.waiting = None
             path.unlink(missing_ok=True)
-            await update.message.reply_text(f"{outcome.name}: too many wrong passwords, I dropped it. Send it again to retry.")
+            await update.effective_message.reply_text(f"{name}: too many wrong passwords, so I dropped it.\nSend the file again to retry.")
         else:
-            await update.message.reply_text("That password did not work. Try again.")
+            await update.effective_message.reply_text("Wrong password. Try again.")
     else:
         s.waiting = None
         if outcome.ok:
+            if password:
+                s.password = password  # the next statement of this borrower is probably locked with it too
             s.files.append(outcome)
             mark = "⚠" if outcome.status == service.SUSPICIOUS else "✓"
-            await update.message.reply_text(f"{mark} {outcome.name}\n{outcome.message}\n\nSend more statements of the "
-                                            "same borrower, or /report.")
+            await update.effective_message.reply_text(f"{mark} {name}\n{outcome.message}", reply_markup=AFTER_STATEMENT)
         else:
+            sent = await _send_to_developer(update, context, path, password, outcome)
             path.unlink(missing_ok=True)
-            await update.message.reply_text(f"✕ {outcome.name}\n{outcome.message}")
+            await update.effective_message.reply_text(
+                f"✕ {name}\nThis bank or layout isn't supported yet. I've sent it to our developer.\n"
+                "You'll get a message here when it works." if sent else f"✕ {name}\n{outcome.message}")
+    if s.waiting is None and s.queue:  # this one is settled: on to the next file that arrived meanwhile
+        nxt = s.queue.pop(0)
+        await update.effective_message.reply_text(f"Reading {s.shown(nxt.name)}…")
+        await _read(update, context, nxt, s.password, remembered=s.password is not None)
+
+
+async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path,
+                             password: str | None, outcome: service.FileOutcome) -> bool:
+    """Pass a statement we cannot read to the developer, unlocked so the password never travels.
+    True when it was delivered."""
+    admin = context.application.bot_data.get("admin")
+    user_id = update.effective_user.id
+    if not admin or admin == user_id or outcome.status not in (service.REJECTED, service.UNREADABLE):
+        return False
+    with path.open("rb") as fh:
+        if fh.read(5) != b"%PDF-":  # not a PDF at all: nothing to add support for
+            return False
+    s = session_of(context)
+    copy = path.with_name(f"{path.stem}_open.pdf") if password else None
+    try:
+        if copy:
+            await asyncio.to_thread(save_unlocked, path, password, copy)
+        with (copy or path).open("rb") as fh:
+            await context.bot.send_document(
+                chat_id=admin, document=fh, filename=s.shown(path.name),
+                caption=f"Unsupported statement from {user_id}\n{outcome.status}: {outcome.message[:300]}\n"
+                        f"When it works, send: /notify {user_id}")
+        log.info("unsupported statement from %s sent to the developer", user_id)
+        return True
+    except (TelegramError, OSError) as e:
+        log.warning("statement from %s not sent to the developer: %s", user_id, type(e).__name__)
+        return False
+    except Exception as e:  # e.g. the unlocked copy could not be made
+        log.error("statement from %s not sent to the developer\n%s", user_id, stack_only(e))
+        return False
+    finally:
+        if copy:
+            copy.unlink(missing_ok=True)
+
+
+async def notify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Owner only: /notify ID tells someone the format of their statement now works."""
+    user_id = update.effective_user.id
+    if not is_owner(user_id, context):
+        log.info("refused /notify from %s", user_id)
+        return
+    args = context.args or []
+    if len(args) != 1 or not args[0].isdigit():
+        await update.message.reply_text("Use: /notify ID   for example /notify 12345678")
+        return
+    who = int(args[0])
+    await _push(context.bot, who, "✓ Your bank's statement format now works.\nSend the statement again to get the report.",
+                MENU)
+    log.info("owner %s told %s their format works", user_id, who)
+    await update.message.reply_text(f"Told {who}.")
 
 
 @in_turn
@@ -258,25 +635,33 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         return
     doc = update.message.document
     s = session_of(context)
-    if s.waiting:
-        await update.message.reply_text("Send the password for the last statement first (or /clear).")
-        return
+    announced = id(doc) in context.user_data.get("announced", set())
+    context.user_data.get("announced", set()).discard(id(doc))
     if (doc.mime_type or "") != "application/pdf" and not (doc.file_name or "").lower().endswith(".pdf"):
-        await update.message.reply_text("Please send the statement as a PDF file.")
+        await update.message.reply_text("Send the statement as a PDF file.")
         return
     if doc.file_size and doc.file_size > MAX_FILE_MB * 1024 * 1024:
-        await update.message.reply_text(f"That file is over {MAX_FILE_MB} MB, which Telegram does not let me download.")
+        await update.message.reply_text(f"That file is over {MAX_FILE_MB} MB, too big for a Telegram bot.")
         return
-    if len(s.files) >= MAX_FILES:
-        await update.message.reply_text(f"That is {MAX_FILES} statements already. Send /report.")
+    if len(s.files) + len(s.queue) + (1 if s.waiting else 0) >= MAX_FILES:
+        await update.message.reply_text(f"That's {MAX_FILES} statements already.\nTap {MENU_REPORT}.")
         return
     await update.effective_chat.send_action(ChatAction.TYPING)
-    path = s.folder / f"{len(s.files) + 1}_{Path(doc.file_name or 'statement.pdf').name}"
+    context.user_data.pop("expired", None)
+    s.count += 1
+    path = s.folder / f"{s.count}.pdf"  # never the client's file name: it could reach a log in a traceback
+    s.names[path.name] = Path(doc.file_name or "statement.pdf").name
+    if s.waiting:  # read it once the password for the one before it has come
+        await (await doc.get_file()).download_to_drive(path)
+        s.queue.append(path)
+        if not announced:
+            await update.message.reply_text(f"Queued {s.shown(path.name)}. "
+                                            f"I'll read it after the password for {s.shown(s.waiting.name)}.")
+        return
     await (await doc.get_file()).download_to_drive(path)
     # Reading a long statement takes minutes and "typing…" fades after 5 s: say so, or it looks like no reply
-    await update.message.reply_text(f"Got {path.name.split('_', 1)[-1]}. Reading it now, please wait. "
-                                    "A long statement takes 1–3 minutes; I will message you every minute.")
-    await _read(update, context, path, None)
+    await update.message.reply_text(f"Got {s.shown(path.name)}. Reading it now (a long one takes 1–3 min).")
+    await _read(update, context, path, s.password, remembered=s.password is not None)
 
 
 @in_turn
@@ -295,27 +680,62 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _read(update, context, s.waiting, password)
 
 
+def stack_only(error: BaseException | None) -> str:
+    """Where it failed (our code's stack) and what kind of error, but never its message: a reader's error
+    can quote a line of the statement, or a path with the client's file name."""
+    if error is None:
+        return "(no error)"
+    frames = "".join(traceback.format_tb(error.__traceback__))
+    return f"{frames}{type(error).__module__}.{type(error).__name__} (message withheld)"
+
+
 async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-    log.error("unhandled error", exc_info=context.error)  # no statement data is ever in an exception message
+    log.error("unhandled error\n%s", stack_only(context.error))
 
 
 # ---------------------------------------------------------------- start-up
 
-def build_app(token: str, allowed_ids: set[int]) -> Application:
+async def _start_billing(app: Application) -> None:
+    app.bot_data["billing_task"] = asyncio.create_task(_billing_loop(app))
+
+
+async def _stop_billing(app: Application) -> None:
+    task = app.bot_data.pop("billing_task", None)
+    if task:
+        task.cancel()
+
+
+def plan_from_env() -> Plan:
+    def number(name: str, default: int) -> int:
+        value = os.environ.get(name, "").strip()
+        return int(value) if value.isdigit() else default
+    d = Plan()
+    return Plan(price_inr=number("PLAN_PRICE_INR", d.price_inr), days=number("PLAN_DAYS", d.days),
+                report_cap=number("PLAN_REPORT_CAP", d.report_cap))
+
+
+def build_app(token: str, allowed_ids: set[int], accounts: Accounts | None = None,
+              razorpay: Razorpay | None = None, plan: Plan | None = None, admin: int | None = None) -> Application:
     app = (Application.builder().token(token)
+           .post_init(_start_billing).post_shutdown(_stop_billing)
            .read_timeout(60).write_timeout(60).connect_timeout(30).pool_timeout(30)  # downloads of statements
            # Several people at once: otherwise one long statement leaves everyone else unanswered. Reading
            # itself still goes one at a time (BUSY), and each person's messages in order (in_turn).
            .concurrent_updates(True)
            .build())
-    app.bot_data["allowed"] = allowed_ids
+    app.bot_data.update(allowed=allowed_ids, accounts=accounts, razorpay=razorpay, plan=plan or Plan(), admin=admin)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", start))
     app.add_handler(CommandHandler("myid", myid))
     app.add_handler(CommandHandler("clear", clear))
     app.add_handler(CommandHandler("report", report))
+    app.add_handler(CommandHandler("plan", plan_cmd))
+    app.add_handler(CommandHandler("grant", grant))
+    app.add_handler(CommandHandler("notify", notify))
+    app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.Document.ALL, on_document))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+    app.add_handler(MessageHandler(filters.Text([MENU_REPORT, MENU_CLEAR, MENU_PLAN, MENU_HELP]), on_menu))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))  # after the menu: passwords
     app.add_error_handler(on_error)
     return app
 
@@ -337,6 +757,19 @@ def main() -> int:
     if not ids:
         print("ALLOWED_USERS is empty: nobody can use the bot yet. Start it, send /myid to it, "
               "then put that number in .env as ALLOWED_USERS=...")
-    print(f"Bot running. {len(ids)} allowed user(s). Press Ctrl+C to stop.")
-    build_app(token, ids).run_polling(drop_pending_updates=True)
+    accounts = Accounts(root / "data" / "users.db")
+    key_id, key_secret = os.environ.get("RAZORPAY_KEY_ID", "").strip(), os.environ.get("RAZORPAY_KEY_SECRET", "").strip()
+    razorpay = Razorpay(key_id, key_secret) if key_id and key_secret else None
+    plan = plan_from_env()
+    if razorpay:
+        mode = "TEST mode" if razorpay.test_mode else "LIVE"
+        print(f"Payments on ({mode}): ₹{plan.price_inr:,} for {plan.days} days, up to {plan.report_cap} reports.")
+    else:
+        print("Payments off (no RAZORPAY_KEY_ID/RAZORPAY_KEY_SECRET): owners and /grant only.")
+    admin_id = os.environ.get("ADMIN_ID", "").strip()
+    admin = int(admin_id) if admin_id.isdigit() else (next(iter(ids)) if len(ids) == 1 else None)
+    print(f"Unreadable statements go to {admin}." if admin else
+          "Unreadable statements are not passed on (set ADMIN_ID to your Telegram id).")
+    print(f"Bot running. {len(ids)} owner(s). Press Ctrl+C to stop.")
+    build_app(token, ids, accounts, razorpay, plan, admin).run_polling(drop_pending_updates=True)
     return 0
