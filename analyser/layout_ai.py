@@ -5,7 +5,13 @@ account holder is, and which of our reader's switches the layout needs. Our own 
 page with that, and the balance check decides whether it worked. Only page 1's text is sent, never the
 PDF, and only when our own reading has failed.
 
+What is sent is hidden first (hide_private): every digit outside a date becomes 9 (amounts, balances,
+account, cheque and reference numbers), every entry's words become x, and so do e-mail / UPI ids and the
+name after a label such as "Customer Name". Headings, the bank's name and dates stay. If a real digit
+were still there, nothing is sent at all. Claude is never asked for the account number.
+
     LayoutReader(client).read(page_text) -> LayoutHint | None   (None: no usable answer; never raises)
+    hide_private(page_text) -> str | None                        (None: could not be made safe; not sent)
 """
 from __future__ import annotations
 
@@ -39,7 +45,6 @@ SCHEMA = {
             "properties": {"heading": {"type": "string"}, "field": {"type": "string", "enum": list(FIELDS)}},
             "required": ["heading", "field"], "additionalProperties": False}},
         "holder": {"type": "string"},
-        "account_no": {"type": "string"},
         "period_from": {"type": "string"},
         "period_to": {"type": "string"},
         "description_join": {"type": "string", "enum": list(JOINS)},
@@ -47,7 +52,7 @@ SCHEMA = {
         "grouped_balance": {"type": "boolean"},
         "description_spills": {"type": "boolean"},
     },
-    "required": ["is_bank_statement", "bank_name", "columns", "holder", "account_no", "period_from",
+    "required": ["is_bank_statement", "bank_name", "columns", "holder", "period_from",
                  "period_to", "description_join", "rows_split_across_pages", "grouped_balance",
                  "description_spills"],
     "additionalProperties": False,
@@ -55,7 +60,9 @@ SCHEMA = {
 
 SYSTEM = """You set up a bank statement reader for an Indian bank layout it has not seen before.
 You get the text of the statement's first page. Each line shows its cells as [x=N] text, where N is the
-cell's left edge in points. You never read or copy amounts: our reader does that.
+cell's left edge in points. You never read or copy amounts: our reader does that. For privacy, the page
+was hidden before you got it: every digit outside a date is 9 (amounts read like 9,999.99), the entries'
+words are x, and so are personal details. Headings and dates are as printed.
 
 Report:
 - is_bank_statement: false if this is not a bank account statement (then leave the rest empty).
@@ -75,8 +82,8 @@ Report:
     ref_no      "Ref No", "Reference", "UTR", "Chq/Ref No", "Transaction ID"
     code        the bank's short transaction code column ("Tran Code", "COD")
     other       anything else: "S.No", "Sl No", "Branch", "Init Br", "Time"
-- holder, account_no: as printed on the page ("" if not printed). holder is the account holder's name
-  only, without labels or titles such as "M/S".
+- holder: the account holder's name as printed ("" if not printed or hidden). The name only, without
+  labels or titles such as "M/S".
 - period_from, period_to: the statement period's two dates as printed ("" if not printed).
 - description_join: how a description that wraps onto more lines joins up: "space" (normal),
   "none" (the bank cuts words anywhere, so lines join with no space), "auto" (narrow column, sometimes
@@ -94,7 +101,6 @@ class LayoutHint:
     bank_name: str
     columns: dict[str, str]  # heading as printed -> field
     holder: str = ""
-    account_no: str = ""
     period_from: object = None  # date | None
     period_to: object = None
     switches: dict = field(default_factory=dict)  # ReaderOptions settings
@@ -128,6 +134,73 @@ def page_text(geo: PageGeometry, max_lines: int = MAX_LINES) -> str:
     return "\n".join(out)
 
 
+# ------------------------------------------------------------------ hiding the page before it is sent
+
+_DAY, _MONTH_NO, _YEAR = r"[0-3]?\d", r"[01]?\d", r"(?:19|20)?\d\d"
+_MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}"
+DATE = re.compile(rf"(?<![\w/.-])(?:{_DAY}[/.-]{_MONTH_NO}[/.-]{_YEAR}|(?:19|20)\d\d-{_MONTH_NO}-{_DAY}"
+                  rf"|{_DAY}[ /.-]?{_MONTH}[ /.,-]*{_YEAR})(?![\w/.-]*\d)", re.I)
+MONEY = re.compile(r"\d[\d,]*\.\d\d(?!\d)")
+DR_CR = re.compile(r"^\(?(?:dr|cr|d|c)\)?\.?$", re.I)  # kept in entries: they say which way money went
+NAME_LABEL = re.compile(r"\bname\b|\b(?:account|a/?c)\s*holder\b|\bm/s\b|\b(?:mr|mrs|ms|shri|smt|sri)\b\.?", re.I)
+CELL = re.compile(r"(\[x=\d+\] )")
+
+
+def _scrub(text: str, words: bool) -> str:
+    """Digits to 9; with words, every word to x as well (Dr/Cr kept); an e-mail or UPI id always to x."""
+    out = []
+    for part in re.split(r"(\s+)", text):
+        part = re.sub(r"\d", "9", part)
+        if (words and not DR_CR.match(part)) or "@" in part:
+            part = re.sub(r"[^\W\d_]", "x", part)
+        out.append(part)
+    return "".join(out)
+
+
+def _hide(text: str, words: bool) -> str:
+    """_scrub everything but the dates."""
+    out, last = [], 0
+    for m in DATE.finditer(text):
+        out += [_scrub(text[last:m.start()], words), m.group()]
+        last = m.end()
+    return "".join(out) + _scrub(text[last:], words)
+
+
+def _is_entry(line: str) -> bool:
+    plain = CELL.sub("", line)
+    return bool(DATE.search(plain) and MONEY.search(plain))
+
+
+def hide_private(text: str) -> str | None:
+    """The page as Claude may see it. Above the first entry (the bank's name, the account's details, the
+    headings) only digits, ids and labelled names are hidden; from the first entry on, everything but
+    dates and Dr/Cr. None if a real digit is left outside a date: then the page is not sent."""
+    out, in_entries = [], False
+    for line in text.splitlines():
+        in_entries = in_entries or _is_entry(line)
+        parts = CELL.split(line)  # the [x=N] positions stay as they are
+        named = False
+        for k, part in enumerate(parts):
+            if CELL.fullmatch(part):
+                continue
+            if in_entries or named:
+                parts[k] = _hide(part, words=True)
+                continue
+            label = NAME_LABEL.search(part)
+            if label:  # "Customer Name: RAMESH": the label stays, what follows it on the line does not
+                named = True
+                parts[k] = _hide(part[:label.end()], False) + _hide(part[label.end():], True)
+            else:
+                parts[k] = _hide(part, words=False)
+        out.append("".join(parts))
+    hidden = "\n".join(out)
+    leftover = DATE.sub("", CELL.sub("", hidden))
+    if re.search(r"[0-8]", leftover):  # never happens unless the hiding above is broken: then send nothing
+        log.warning("Page text not sent to Claude: digits left after hiding")
+        return None
+    return hidden
+
+
 def _present(value: str, text: str) -> bool:
     squash = lambda s: re.sub(r"\s+", " ", s).strip().lower()
     return bool(value.strip()) and squash(value) in squash(text)
@@ -150,7 +223,8 @@ def to_hint(data: dict, text: str) -> LayoutHint | None:
     if "date" not in fields or "balance" not in fields or not ({"debit", "credit"} <= fields or "amount" in fields):
         return None
     holder = str(data.get("holder") or "")
-    account = re.sub(r"\s", "", str(data.get("account_no") or ""))
+    if not re.search(r"[^\Wx\d_]", holder, re.I):  # only hidden letters ("xxxx"): no name
+        holder = ""
     start, end = parse_date(str(data.get("period_from") or "")), parse_date(str(data.get("period_to") or ""))
     if not (start and end and start <= end):
         start = end = None
@@ -162,14 +236,14 @@ def to_hint(data: dict, text: str) -> LayoutHint | None:
     }
     return LayoutHint(bank_name=str(data.get("bank_name") or "").strip() or "New bank", columns=columns,
                       holder=holder.strip() if _present(holder, text) else "",
-                      account_no=account if account and account in re.sub(r"\s", "", text) else "",
                       period_from=start, period_to=end, switches=switches)
 
 
 class LayoutReader:
-    """One call to Claude per new layout. An answer is remembered by the page's text, so the same
-    statement sent again is not paid for twice. Any failure (no credit, network, refusal, odd answer)
-    gives None, and the bot carries on as it would without Claude."""
+    """One call to Claude per new layout, with the page hidden first (hide_private). An answer is
+    remembered by the page's text, so the same statement sent again is not paid for twice. Any failure
+    (no credit, network, refusal, odd answer, a page that could not be hidden) gives None, and the bot
+    carries on as it would without Claude."""
 
     def __init__(self, client=None, model: str = DEFAULT_MODEL):
         if client is None:
@@ -182,10 +256,13 @@ class LayoutReader:
         self._seen: dict[str, LayoutHint | None] = {}
 
     def read(self, text: str) -> LayoutHint | None:
-        key = hashlib.sha256(text.encode()).hexdigest()
+        hidden = hide_private(text)
+        if hidden is None:
+            return None
+        key = hashlib.sha256(hidden.encode()).hexdigest()
         if key in self._seen:
             return self._seen[key]
-        self._seen[key] = hint = self._ask(text)
+        self._seen[key] = hint = self._ask(hidden)
         return hint
 
     def _ask(self, text: str) -> LayoutHint | None:

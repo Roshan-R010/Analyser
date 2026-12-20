@@ -85,7 +85,7 @@ ODD_PAGE = page_text(odd_statement()[0])
 def answer(**over) -> dict:
     data = {"is_bank_statement": True, "bank_name": "Odd Bank",
             "columns": [{"heading": h, "field": f} for h, f in ODD_NAMES.items()],
-            "holder": "", "account_no": "", "period_from": "", "period_to": "", "description_join": "space",
+            "holder": "", "period_from": "", "period_to": "", "description_join": "space",
             "rows_split_across_pages": False, "grouped_balance": False, "description_spills": False}
     data.update(over)
     return data
@@ -119,7 +119,8 @@ def test_claudes_column_names_read_the_new_bank():
     geos = odd_statement()
     st = read_statement(fake_pdf(geos), "new", hint.options(), geometries=geos)
     assert len(st.transactions) == 2 and st.transactions[-1].balance == D("1300.00")
-    assert "<page>" in claude.requests[0]["messages"][0]["content"]
+    sent = claude.requests[0]["messages"][0]["content"]
+    assert "<page>" in sent and "Running Total" in sent and "1,500.00" not in sent
 
 
 def test_the_same_page_is_not_paid_for_twice():
@@ -142,12 +143,58 @@ def test_no_usable_table_is_no_answer():
     assert to_hint(answer(is_bank_statement=False), ODD_PAGE) is None
 
 
-def test_a_holder_or_account_number_not_printed_on_the_page_is_dropped():
-    page = ODD_PAGE + "\n[x=40] Name: RAMESH TRADERS  [x=300] A/c No 1234 5678 9012"
-    hint = to_hint(answer(holder="RAMESH TRADERS", account_no="123456789012"), page)
-    assert (hint.holder, hint.account_no) == ("RAMESH TRADERS", "123456789012")
-    hint = to_hint(answer(holder="SURESH KUMAR", account_no="999"), page)
-    assert (hint.holder, hint.account_no) == ("", "")
+def test_a_holder_not_printed_on_the_page_is_dropped():
+    page = "[x=40] RAMESH TRADERS\n" + ODD_PAGE
+    assert to_hint(answer(holder="RAMESH TRADERS"), page).holder == "RAMESH TRADERS"
+    assert to_hint(answer(holder="SURESH KUMAR"), page).holder == ""
+    assert to_hint(answer(holder="xxxxxx xxxxxxx"), "[x=40] xxxxxx xxxxxxx\n" + ODD_PAGE).holder == ""
+
+
+# ---------------------------------------------------------------- what Claude is sent is hidden first
+
+from analyser.layout_ai import SCHEMA, hide_private
+
+PRIVATE_PAGE = """[x=40] KARNATAKA BANK LTD  [x=300] IFSC: KARB0000123
+[x=40] Customer Name: RAMESH KUMAR  [x=300] A/c No: 1234 5678 9012
+[x=40] M/S SURESH TRADERS  [x=300] Account Number 004512300098765
+[x=40] #12, 4th Cross 560001  [x=300] Ph 9845012345  [x=400] ramesh.k@gmail.com
+[x=40] Statement from 01/04/2024 to 31-Mar-2025
+[x=40] Txn Date  [x=100] Particulars  [x=300] Withdrawal (Dr)  [x=380] Deposit (Cr)  [x=460] Balance
+[x=40] 01-04-2024  [x=100] UPI/412345678/suresh@okaxis/Rent  [x=300] 12,500.00  [x=460] 87,654.32 Cr
+[x=40] 02 Apr 2024  [x=100] NEFT-ANIL KUMAR  [x=380] 5,000.00  [x=460] 92,654.32
+[x=100] SALARY APR"""
+
+
+def test_amounts_account_numbers_and_names_are_hidden():
+    hidden = hide_private(PRIVATE_PAGE)
+    for private in ("1234", "5678", "9012", "004512300098765", "0000123", "9845012345", "560001",
+                    "12,500.00", "87,654.32", "5,000.00", "412345678", "RAMESH", "SURESH", "ANIL", "KUMAR",
+                    "ramesh.k", "gmail", "okaxis", "SALARY", "Rent"):
+        assert private not in hidden, private
+    assert "9,999.99" in hidden and "99,999.99 Cr" in hidden  # still reads as amounts
+
+
+def test_headings_bank_name_and_dates_stay():
+    hidden = hide_private(PRIVATE_PAGE)
+    for kept in ("KARNATAKA BANK", "IFSC: KARB", "Customer Name:", "01/04/2024", "31-Mar-2025",
+                 "Txn Date  [x=100] Particulars  [x=300] Withdrawal (Dr)  [x=380] Deposit (Cr)  [x=460] Balance",
+                 "01-04-2024", "02 Apr 2024", "[x=460]"):
+        assert kept in hidden, kept
+
+
+def test_claude_is_sent_only_the_hidden_page_and_never_asked_for_the_account_number():
+    claude = FakeClaude(answer())
+    LayoutReader(claude).read(PRIVATE_PAGE)
+    sent = claude.requests[0]["messages"][0]["content"]
+    assert "9012" not in sent and "87,654.32" not in sent and "RAMESH" not in sent
+    assert "account_no" not in SCHEMA["properties"]
+
+
+def test_a_page_that_cannot_be_hidden_is_not_sent(monkeypatch):
+    import analyser.layout_ai as layout_ai
+    monkeypatch.setattr(layout_ai, "_scrub", lambda text, words: text)  # hiding broken
+    claude = FakeClaude(answer())
+    assert LayoutReader(claude).read(PRIVATE_PAGE) is None and claude.requests == []
 
 
 def test_any_failure_means_no_answer_and_never_an_error():

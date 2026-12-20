@@ -145,9 +145,8 @@ def load_new_layout(path: str | Path, password: str | None = None, hint: LayoutH
         own = next((p.raw for p in load_profiles() if p.id == known), None)
         details = read_details(header, own)
         picture = _page_png(pdf.pages[0]) if with_picture else b""
-    if hint is not None:  # Claude's name and number were checked against the page; they win
+    if hint is not None:  # Claude's name was checked against the page; it wins (the account number is ours)
         details.holder = hint.holder or details.holder
-        details.account_no = hint.account_no or details.account_no
         details.period_from = hint.period_from or details.period_from
         details.period_to = hint.period_to or details.period_to
     st.account_holder, st.account_no, st.overdraft = details.holder, details.account_no, details.overdraft
@@ -164,7 +163,6 @@ def fill_details(loaded: LoadedStatement, hint: LayoutHint) -> None:
     """A free reading that added up but found no holder name: take Claude's (checked against the page)."""
     st = loaded.statement
     st.account_holder = st.account_holder or hint.holder
-    st.account_no = st.account_no or hint.account_no
     if st.bank == "New bank" and hint.bank_name:
         st.bank = hint.bank_name
         for t in st.transactions:
