@@ -115,6 +115,12 @@ class Access:
         return max(0, self.allowance - self.reports_used)
 
 
+def is_upgrade(acc: Access, now: int) -> bool:
+    """Buying now would be an upgrade: a plan runs with reports left and is not in its renew window. An
+    upgrade keeps the extra team members already paid for; anything else (renewal, new plan) pays for them."""
+    return acc.active and acc.reports_left > 0 and acc.paid_until - now > RENEW_WINDOW_DAYS * DAY
+
+
 def buyable(acc: Access, now: int, plans: tuple[Plan, ...] = PLANS) -> list[Plan]:
     """One plan at a time. Any plan when there is none running, its reports are used up, or it ends
     within RENEW_WINDOW_DAYS; otherwise only a bigger plan (an upgrade)."""
@@ -575,7 +581,7 @@ class Accounts:
                 return refuse(plan.id)
             c.execute("update payment_links set state = 'paid', paid_at = ? where id = ?", (now, link_id))
             renewal = acc.active and acc.paid_until - now <= RENEW_WINDOW_DAYS * DAY
-            upgrade = acc.active and acc.reports_left > 0 and not renewal
+            upgrade = is_upgrade(acc, now)
             kept = _paid_extra(c, tg_id, now)
             until = self._start(c, tg_id, plan.id, days, now, acc, from_end=renewal)
             people = kept if upgrade else (extra or 0)  # an upgrade keeps the extras; a renewal pays for them

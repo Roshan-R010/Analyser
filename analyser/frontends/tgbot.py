@@ -58,7 +58,8 @@ from telegram.error import BadRequest, Forbidden, NetworkError, TelegramError, T
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from analyser import service
-from analyser.accounts import DEFAULT_PLAN, PLANS, RENEW_WINDOW_DAYS, Accounts, Plan, buyable, plan_of
+from analyser.accounts import (DEFAULT_PLAN, PERSON, PERSON_PRICE_INR, PLANS, RENEW_WINDOW_DAYS, TEAM_INCLUDED,
+                               Accounts, Plan, buyable, is_upgrade, plan_of, price_paise)
 from analyser.frontends.razorpay import Razorpay, RazorpayError
 from analyser.unlock import save_unlocked
 
@@ -79,7 +80,7 @@ SESSION_IDLE = 3600  # seconds: statements nobody touched for an hour are delete
 FORWARD_KEEP = 47 * 3600
 FORWARD_GRACE = 3600  # past its time by this much, Telegram's 48 hours are over: stop trying
 IST = timezone(timedelta(hours=5, minutes=30))
-AI_DAILY_CAP = 5  # Claude readings (they cost money) per customer per 24 hours; owners have no limit
+AI_DAILY_CAP = 30  # hidden safety ceiling on Claude readings per team (or buyer) a day; owners have no limit
 BUSY = asyncio.Semaphore(1)  # reading and printing are heavy: one at a time, everyone else waits their turn
 
 MENU_REPORT, MENU_CLEAR, MENU_PLAN, MENU_HELP = "📄 Make report", "🔄 Start over", "💳 My plan", "❓ Help"
@@ -92,7 +93,8 @@ HELP = (
     "StatementSense turns bank statements into a lending report.\n"
     f"Send the PDFs of one borrower (up to {MAX_FILES}), then tap {MENU_REPORT}.\n"
     "Locked PDF? I ask for the password once and delete your message.\n"
-    "New bank? Set up by AI (Anthropic), copy to our developer."
+    "New bank? Set up by AI (Anthropic), copy to our developer.\n"
+    f"Team? /team invites your staff: up to {TEAM_INCLUDED} people share one plan."
 )
 
 
@@ -225,10 +227,29 @@ def user_plan(user_id: int, data) -> Plan:
     return plan_of(plan_id, _plans(data))
 
 
-def plan_buttons(plans: tuple[Plan, ...]) -> InlineKeyboardMarkup:
-    """One button per plan: name, price and reports a month."""
-    return InlineKeyboardMarkup([[InlineKeyboardButton(f"{p.name} · ₹{p.price_inr:,} · {p.report_cap} reports",
-                                                       callback_data=f"pay:{p.id}")] for p in plans])
+def plan_buttons(plans: tuple[Plan, ...], extra: int = 0) -> InlineKeyboardMarkup:
+    """One button per plan: name, price (with `extra` team members) and reports a month."""
+    return InlineKeyboardMarkup([[InlineKeyboardButton(
+        f"{p.name} · ₹{price_paise(p, extra) // 100:,} · {p.report_cap} reports", callback_data=f"pay:{p.id}")]
+        for p in plans])
+
+
+def extra_for(user_id: int, data, acc=None) -> int:
+    """Extra team members a plan bought now pays for: none for an upgrade, else people beyond TEAM_INCLUDED."""
+    accounts: Accounts | None = data.get("accounts")
+    if not accounts:
+        return 0
+    acc = acc or accounts.access(user_id, now())
+    return 0 if is_upgrade(acc, now()) else accounts.extra_needed(accounts.holder_of(user_id))
+
+
+def team_buyer_name(user_id: int, data) -> str | None:
+    """The buyer's name when this person is on someone else's team; None otherwise."""
+    accounts: Accounts | None = data.get("accounts")
+    if not accounts:
+        return None
+    holder = accounts.holder_of(user_id)
+    return (accounts.team_of(holder, now()).buyer_name or "your team's buyer") if holder != user_id else None
 
 
 def pay_button(plan: Plan, label: str = "Pay") -> InlineKeyboardMarkup:
@@ -243,8 +264,13 @@ def paywall(user_id: int, context) -> tuple[str, InlineKeyboardMarkup | None]:
         return f"Sorry, this bot is private. Ask its owner to add your id: {user_id}", None
     plans = _plans(data)
     acc = data["accounts"].access(user_id, now())
+    buttons = plan_buttons(plans, extra_for(user_id, data, acc))
+    buyer = team_buyer_name(user_id, data)
+    if buyer:
+        return (f"Your team's plan ({buyer}) ended on {date_text(acc.paid_until)}.\n"
+                "Anyone on the team can renew it (30 days):"), buttons
     if acc.paid_until is not None:
-        return f"Your plan ended on {date_text(acc.paid_until)}.\nPick a plan to renew (30 days).", plan_buttons(plans)
+        return f"Your plan ended on {date_text(acc.paid_until)}.\nPick a plan to renew (30 days).", buttons
     return ("StatementSense turns bank statements into a lending report.\n\n"
             "Pick a plan. Each runs 30 days."), plan_buttons(plans)
 
@@ -289,6 +315,11 @@ async def _with_progress(update: Update, doing: str, work):
 # ---------------------------------------------------------------- commands
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    args = getattr(context, "args", None) or []
+    if args and args[0].startswith("join_"):  # an invite link to someone's team
+        from analyser.frontends.team_bot import join_from_start
+        await join_from_start(update, context, args[0][5:])
+        return
     if await allowed(update, context):
         await update.effective_message.reply_text(HELP, reply_markup=MENU)
 
@@ -323,7 +354,18 @@ async def _show_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
     data = context.application.bot_data
     plan = user_plan(user_id, data)
+    buyer = team_buyer_name(user_id, data)
+    if buyer:  # a member: the team's plan; Pay buttons only once its reports are used up
+        can_buy = tuple(_plans(data)) if data.get("razorpay") and acc.reports_left <= 0 else ()
+        await reply(f"You're in a team ({buyer}).\n✓ {plan.name} plan active until {date_text(acc.paid_until)}.\n"
+                    f"Reports: {acc.reports_used} of {acc.allowance} used by the team."
+                    + ("\nAll used: anyone on the team can start a new plan below." if can_buy else ""),
+                    reply_markup=plan_buttons(can_buy, extra_for(user_id, data, acc)) if can_buy else None)
+        return
     can_buy = buyable(acc, now(), _plans(data)) if data.get("razorpay") else []
+    team = accounts.team_of(user_id, now())
+    team_line = (f"\n👥 Team: {team.size} of {team.capacity} people. /team" if team.members else
+                 f"\n👥 /team: up to {TEAM_INCLUDED} people share this plan.")
     if not data.get("razorpay"):
         more = ""
     elif not can_buy:
@@ -333,8 +375,8 @@ async def _show_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     else:
         more = "\nRenew or change below."
     await reply(f"✓ {plan.name} plan active until {date_text(acc.paid_until)}.\n"
-                f"Reports: {acc.reports_used} of {acc.allowance} used.{more}",
-                reply_markup=plan_buttons(tuple(can_buy)) if can_buy else None)
+                f"Reports: {acc.reports_used} of {acc.allowance} used.{team_line}{more}",
+                reply_markup=plan_buttons(tuple(can_buy), extra_for(user_id, data, acc)) if can_buy else None)
 
 
 @in_turn
@@ -357,6 +399,9 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await report.__wrapped__(update, context)  # this handler already holds the person's turn
     elif query.data == "more":
         await update.effective_message.reply_text("Send the next statement PDF.")
+    elif query.data.startswith("team:"):
+        from analyser.frontends.team_bot import on_team_button
+        await on_team_button(update, context, query.data)
 
 
 async def _pay(update: Update, context: ContextTypes.DEFAULT_TYPE, plan: Plan) -> None:
@@ -369,33 +414,55 @@ async def _pay(update: Update, context: ContextTypes.DEFAULT_TYPE, plan: Plan) -
     accounts: Accounts = data["accounts"]
     user_id, t = update.effective_user.id, now()
     acc = accounts.access(user_id, t)
+    buyer = team_buyer_name(user_id, data)
     can_buy = buyable(acc, t, _plans(data))
+    if buyer and acc.active and acc.reports_left > 0:
+        await reply(f"Only {buyer} can change the team's plan while it runs.")
+        return
     if plan not in can_buy:
         current = user_plan(user_id, data)
         why = (f"You have {current.name} until {date_text(acc.paid_until)} with {acc.reports_left} reports left.\n"
                f"One plan at a time: upgrade now, or renew in the last {RENEW_WINDOW_DAYS} days.")
-        await reply(why, reply_markup=plan_buttons(tuple(can_buy)) if can_buy else None)
+        await reply(why, reply_markup=plan_buttons(tuple(can_buy), extra_for(user_id, data, acc)) if can_buy else None)
         return
-    link = accounts.open_link(user_id, t, plan=plan.id)
+    extra = extra_for(user_id, data, acc)
+    people = (f" (₹{plan.price_inr:,} + ₹{extra * PERSON_PRICE_INR:,} for {extra} extra "
+              f"{'person' if extra == 1 else 'people'})" if extra else "")
+    await open_payment(update, context, holder=accounts.holder_of(user_id), plan_id=plan.id, extra=extra,
+                       days=plan.days, amount_paise=price_paise(plan, extra),
+                       description=f"StatementSense {plan.name}, {plan.days} days" + (f", {extra} extra" if extra else ""),
+                       text=f"{plan.name}: ₹{price_paise(plan, extra) // 100:,} for {plan.days} days, "
+                            f"{plan.report_cap} reports{people}.")
+
+
+async def open_payment(update: Update, context: ContextTypes.DEFAULT_TYPE, *, holder: int, plan_id: str, extra: int,
+                       days: int, amount_paise: int, description: str, text: str) -> None:
+    """A Razorpay link (this person's open one for the same thing and price, or a new one) and the buttons
+    to pay and to say they paid. It pays for the holder's plan; the person who asked is told when it arrives."""
+    data = context.application.bot_data
+    razorpay: Razorpay = data["razorpay"]
+    accounts: Accounts = data["accounts"]
+    reply = update.effective_message.reply_text
+    user_id, t = update.effective_user.id, now()
+    link = accounts.open_link(holder, t, plan=plan_id, amount=amount_paise)
     if link is None:
         expire_by = t + LINK_LIFETIME
         try:
-            made = await razorpay.create_link(amount_paise=plan.price_paise,
-                                              description=f"StatementSense {plan.name}, {plan.days} days",
+            made = await razorpay.create_link(amount_paise=amount_paise, description=description,
                                               reference_id=f"ss-{user_id}-{t}", expire_by=expire_by,
-                                              notes={"tg_id": str(user_id)})
+                                              notes={"tg_id": str(holder)})
         except RazorpayError as e:
             log.warning("payment link for %s failed: %s", user_id, e)
             await reply("Couldn't open the payment page. Try again in a minute.")
             return
-        accounts.add_link(made.id, user_id, made.short_url, plan.price_paise, plan.days, expire_by, t, plan.id)
+        accounts.add_link(made.id, holder, made.short_url, amount_paise, days, expire_by, t, plan_id,
+                          extra=extra, requested_by=user_id)
         log.info("payment link %s made for %s", made.id, user_id)
         url = made.short_url
     else:
         url = link.short_url
     test = "\n(Test mode: no real money is taken.)" if razorpay.test_mode else ""
-    await reply(f"{plan.name}: ₹{plan.price_inr:,} for {plan.days} days, {plan.report_cap} reports.\n"
-                f"Pay on the Razorpay page, then tap I've paid.{test}",
+    await reply(f"{text}\nPay on the Razorpay page, then tap I've paid.{test}",
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Open payment page", url=url)],
                                                    [InlineKeyboardButton("I've paid", callback_data="check")]]))
 
@@ -404,7 +471,7 @@ async def _settle(app, link) -> int | None:
     """Ask Razorpay about one of our links. Paid in full: credit it (once), then cancel the person's other
     open links so a second plan can't be paid. A payment that would be a second plan is not added: the
     person and the owner are told, and the owner refunds it. Closed: stop asking.
-    Returns the new end date when this call credited the payment."""
+    Returns the Credit when this call credited the payment."""
     data = app.bot_data
     try:
         remote = await data["razorpay"].fetch_link(link.id)
@@ -420,12 +487,13 @@ async def _settle(app, link) -> int | None:
     if credit is None:
         return None
     if credit.refused:
-        log.warning("payment %s from %s refused: a second plan; refund it", link.id, link.tg_id)
-        await _push(app.bot, link.tg_id, f"This payment of ₹{link.amount // 100:,} was not added: you already have "
-                    "a plan running.\nIt will be refunded within 2 working days.")
+        log.warning("payment %s from %s refused; refund it", link.id, link.payer)
+        why = ("the team's plan had ended" if credit.plan == PERSON else "you already have a plan running")
+        await _push(app.bot, link.payer, f"This payment of ₹{link.amount // 100:,} was not added: {why}.\n"
+                    "It will be refunded within 2 working days.")
         if data.get("admin"):
             await _push(app.bot, data["admin"], f"Refund needed: payment link {link.id}, ₹{link.amount // 100:,}, "
-                        f"from {link.tg_id}. They already had a plan, so it was not added.")
+                        f"from {link.payer}. It could not be added ({why}).")
         return None
     log.info("payment %s credited to %s", link.id, link.tg_id)
     for other in data["accounts"].links_of(link.tg_id):
@@ -434,12 +502,27 @@ async def _settle(app, link) -> int | None:
             data["accounts"].close_link(other.id, "cancelled")
         except RazorpayError as e:  # paid meanwhile: the next check settles (and refuses) it
             log.warning("could not cancel %s: %s", other.id, e)
-    return credit.until
+    return credit
 
 
 def paid_text(until: int, plan: Plan) -> str:
     return (f"✓ Payment received. {plan.name} plan active until {date_text(until)}.\n"
             "Send your statement PDFs to start.")
+
+
+def credit_text(credit, data) -> str:
+    """What the payer is told when their payment arrived."""
+    if credit.plan == PERSON:
+        return f"✓ Payment received. One more person can join your team, until {date_text(credit.until)}."
+    return paid_text(credit.until, plan_of(credit.plan, _plans(data)))
+
+
+async def _tell_paid(app, link, credit, payer_told: bool = False) -> None:
+    """The payer gets the payment message (unless already told); a team's buyer is told when a member paid."""
+    if not payer_told:
+        await _push(app.bot, link.payer, credit_text(credit, app.bot_data), MENU)
+    if link.payer != link.tg_id:
+        await _push(app.bot, link.tg_id, f"A team member renewed your team's plan, until {date_text(credit.until)}.")
 
 
 async def _check(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -450,10 +533,14 @@ async def _check(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await reply("Payments are not open yet. Ask the owner for access.")
         return
     credited = None
-    for link in data["accounts"].links_of(user_id):  # only this person's own links
-        credited = await _settle(context.application, link) or credited
+    for link in data["accounts"].links_of(user_id):  # this person's own links, and their team's
+        credit = await _settle(context.application, link)
+        if credit:
+            mine = link.payer == user_id
+            credited = credit if mine else credited
+            await _tell_paid(context.application, link, credit, payer_told=mine)  # mine: the reply below
     if credited:
-        await reply(paid_text(credited, user_plan(user_id, data)), reply_markup=MENU)
+        await reply(credit_text(credited, data), reply_markup=MENU)
         return
     acc = data["accounts"].access(user_id, now())
     if acc.active:
@@ -478,9 +565,9 @@ async def check_payments(app) -> None:
     if not (data.get("razorpay") and data.get("accounts")):
         return
     for link in data["accounts"].pending_links():
-        until = await _settle(app, link)
-        if until:
-            await _push(app.bot, link.tg_id, paid_text(until, user_plan(link.tg_id, data)), MENU)
+        credit = await _settle(app, link)
+        if credit:
+            await _tell_paid(app, link, credit)
 
 
 async def send_reminders(app) -> None:
@@ -532,7 +619,7 @@ async def grant(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                                         "Add paid if they paid you outside the bot: they get the payment message.\n"
                                         f"Plans: {', '.join(plans)}")
         return
-    who, days = int(args[0]), int(args[1])
+    who, days = accounts.holder_of(int(args[0])), int(args[1])  # a team member's id: their team's buyer
     until = accounts.extend(who, days, now(), plan=plan_id)
     log.info("owner %s granted %s days to %s%s", user_id, days, who, " (paid)" if paid else "")
     text = (paid_text(until, plans[plan_id]) if paid else
@@ -570,6 +657,7 @@ def stats_text(s, plans: tuple[Plan, ...]) -> str:
         f"  Ending in 3 days: {s.ending_soon}   Ended in the last 7 days: {s.ended_7d}",
         "",
         f"Claude readings (new banks): today {s.ai_today}, last 7 days {s.ai_7d}",
+        f"Teams: {s.teams} ({s.team_members} members)",
     ]
     if s.refunds_needed:
         lines += ["", f"⚠ Refunds needed: {s.refunds_needed} (paid for a second plan; refund in Razorpay)"]
@@ -605,7 +693,7 @@ async def revoke(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not accounts or len(args) != 1 or not args[0].isdigit():
         await update.message.reply_text("Use: /revoke ID   for example /revoke 12345678")
         return
-    who = int(args[0])
+    who = accounts.holder_of(int(args[0]))  # a team member's id: their team's buyer
     if accounts.end(who, now()):
         log.info("owner %s ended the plan of %s", user_id, who)
         await update.message.reply_text(f"Done: {who}'s plan has ended. Refund them in the Razorpay dashboard "
@@ -647,7 +735,7 @@ async def report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.effective_message.reply_text(
             f"You've used all {acc.allowance} reports on {plan.name}.\n"
             + ("Pick a plan to keep going: it starts now with fresh reports." if can_buy else ""),
-            reply_markup=plan_buttons(can_buy) if can_buy else None)
+            reply_markup=plan_buttons(can_buy, extra_for(user_id, data, acc)) if can_buy else None)
         return
     await update.effective_message.reply_text(f"Making the report from {len(s.files)} statement(s). Takes 1–2 min.")
     await update.effective_chat.send_action(ChatAction.UPLOAD_DOCUMENT)
@@ -961,6 +1049,8 @@ def build_app(token: str, allowed_ids: set[int], accounts: Accounts | None = Non
     app.add_handler(CommandHandler("revoke", revoke))
     app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("notify", notify))
+    app.add_handler(CommandHandler("team", team_cmd))
+    app.add_handler(CommandHandler("leave", leave_cmd))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.Document.ALL, on_document))
     app.add_handler(MessageHandler(filters.Text([MENU_REPORT, MENU_CLEAR, MENU_PLAN, MENU_HELP]), on_menu))
@@ -1006,3 +1096,6 @@ def main() -> int:
     print(f"Bot running. {len(ids)} owner(s). Press Ctrl+C to stop.")
     build_app(token, ids, accounts, razorpay, PLANS, admin, reader).run_polling(drop_pending_updates=True)
     return 0
+
+
+from analyser.frontends.team_bot import leave_cmd, team_cmd  # noqa: E402  (it uses this module)
