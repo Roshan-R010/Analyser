@@ -16,6 +16,7 @@ Chat flow
 
 Statements the reader cannot handle
     * They go to the developer (ADMIN_ID, or the only owner), as an unlocked copy: never with the password.
+      The bot deletes them from the developer's chat after FORWARD_KEEP (47 hours).
       The customer is told; nothing stays on the server. The welcome says so.
 
 Paying
@@ -53,7 +54,7 @@ from pathlib import Path
 import yaml
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
 from telegram.constants import ChatAction
-from telegram.error import Forbidden, NetworkError, TelegramError, TimedOut
+from telegram.error import BadRequest, Forbidden, NetworkError, TelegramError, TimedOut
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from analyser import service
@@ -73,6 +74,10 @@ PAYMENT_CHECK_EVERY = 60  # seconds between asking Razorpay about unpaid links (
 LINK_LIFETIME = 2 * 86_400  # a payment link stays payable for 2 days; Razorpay needs at least 15 minutes
 REMIND_DAYS = 3
 SESSION_IDLE = 3600  # seconds: statements nobody touched for an hour are deleted
+# Statements forwarded to the developer are deleted from that chat after this. Telegram lets a bot delete
+# its message only within 48 hours of sending it, so it must stay under that (the privacy policy says 2 days).
+FORWARD_KEEP = 47 * 3600
+FORWARD_GRACE = 3600  # past its time by this much, Telegram's 48 hours are over: stop trying
 IST = timezone(timedelta(hours=5, minutes=30))
 AI_DAILY_CAP = 5  # Claude readings (they cost money) per customer per 24 hours; owners have no limit
 BUSY = asyncio.Semaphore(1)  # reading and printing are heavy: one at a time, everyone else waits their turn
@@ -492,9 +497,9 @@ async def send_reminders(app) -> None:
 
 
 async def _billing_loop(app) -> None:
-    """Every minute: payments and reminders (when payments are on), and deleting idle statements."""
+    """Every minute: payments and reminders (when payments are on), deleting idle statements and old forwards."""
     while True:
-        for job in (check_payments, send_reminders):
+        for job in (check_payments, send_reminders, delete_forwards):
             try:
                 await job(app)
             except Exception as e:
@@ -775,13 +780,15 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
                        "Check it and add the attached file to analyser/readers/profiles/, so it reads at step 1."
                        if new_layout else
                        f"Unsupported statement from {user_id}\n{outcome.status}: {outcome.message[:300]}\n"
-                       f"When it works, send: /notify {user_id}")
-            await context.bot.send_document(chat_id=admin, document=fh, filename=s.shown(path.name), caption=caption)
+                       f"When it works, send: /notify {user_id}") + FORWARD_NOTE
+            sent = [await context.bot.send_document(chat_id=admin, document=fh, filename=s.shown(path.name),
+                                                    caption=caption)]
         if new_layout:
             profile = yaml.safe_dump(outcome.loaded.suggested_profile, allow_unicode=True, sort_keys=False)
             name = str(outcome.loaded.suggested_profile.get("id") or "new_bank")
-            await context.bot.send_document(chat_id=admin, document=io.BytesIO(profile.encode()),
-                                            filename=f"{name}.yaml")
+            sent.append(await context.bot.send_document(chat_id=admin, document=io.BytesIO(profile.encode()),
+                                                        filename=f"{name}.yaml"))
+        _mark_for_deletion(context.application, admin, sent)
         log.info("%s statement from %s sent to the developer", "new-layout" if new_layout else "unsupported", user_id)
         return True
     except (TelegramError, OSError) as e:
@@ -793,6 +800,42 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
     finally:
         if copy:
             copy.unlink(missing_ok=True)
+
+
+FORWARD_NOTE = "\n\nThis will be deleted from this chat in 2 days: save what you need to your laptop."
+
+
+def _mark_for_deletion(app, chat_id: int, messages) -> None:
+    """Remember the forwarded messages, so delete_forwards removes them after FORWARD_KEEP, even after a restart."""
+    accounts: Accounts | None = app.bot_data.get("accounts")
+    if not accounts:
+        log.warning("no database: forwarded statements will not be deleted automatically")
+        return
+    for m in messages:
+        if getattr(m, "message_id", None) is not None:
+            accounts.add_forward(chat_id, m.message_id, now() + FORWARD_KEEP)
+
+
+async def delete_forwards(app) -> None:
+    """Delete forwarded statements whose FORWARD_KEEP is over. One that is already gone is forgotten; on a
+    network error it is tried again next minute, until Telegram's 48 hours are over."""
+    accounts: Accounts | None = app.bot_data.get("accounts")
+    if not accounts:
+        return
+    t = now()
+    too_late = set(accounts.due_forwards(t - FORWARD_GRACE))
+    for chat_id, message_id in accounts.due_forwards(t):
+        try:
+            await app.bot.delete_message(chat_id=chat_id, message_id=message_id)
+            log.info("forwarded statement %s deleted from the developer's chat", message_id)
+        except BadRequest:  # already deleted by hand, or too old to delete
+            log.warning("forwarded statement %s was not deleted (already gone, or too old): check by hand", message_id)
+        except (TelegramError, OSError) as e:
+            if (chat_id, message_id) not in too_late:
+                continue  # try again next minute
+            log.warning("forwarded statement %s could not be deleted (%s): delete it by hand",
+                        message_id, type(e).__name__)
+        accounts.forget_forward(chat_id, message_id)
 
 
 async def notify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

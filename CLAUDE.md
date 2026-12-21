@@ -31,9 +31,9 @@ statement or password that isn't here. More skips mean private files are missing
 - Real statements, their passwords and reports never go into git: `tests/statements/`, `tests/expected/`,
   `tests/reports/`, `*.pdf`, `passwords.txt`, `.env`, `data/*.db`, `out/`, `logs/` (see `.gitignore`).
 - Never print or paste `.env` values or `passwords.txt`. To check a setting, show only whether it is set.
-- Public promises (privacy policy on telegra.ph, text in `../botfather/`): forwarded new-bank PDFs are
-  deleted within 7 days; statements are deleted once the report is sent or after 1 hour unused. A code change
-  that breaks a promise must come with an update to the policy.
+- Public promises (privacy policy on telegra.ph, text in `../botfather/`): PDFs forwarded to the developer
+  are deleted from that chat within 2 days (`FORWARD_KEEP`, 47 h: Telegram lets a bot delete only within
+  48 h); statements are deleted once the report is sent or after 1 hour unused. A code change that breaks a promise must come with an update to the policy.
 
 ## How a statement is read
 

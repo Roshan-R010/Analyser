@@ -43,6 +43,12 @@ create table if not exists ai_reads (
     at    integer not null
 );
 create index if not exists ai_reads_by_user on ai_reads (tg_id, at);
+create table if not exists forwards (  -- statements sent to the developer, deleted from that chat at delete_at
+    chat_id    integer not null,
+    message_id integer not null,
+    delete_at  integer not null,
+    primary key (chat_id, message_id)
+);
 """
 
 
@@ -254,6 +260,23 @@ class Accounts:
     def ai_reads(self, tg_id: int, now: int) -> int:
         """Claude readings in the last 24 hours."""
         return self._read("select count(*) from ai_reads where tg_id = ? and at > ?", (tg_id, now - DAY))[0][0]
+
+    # ------------------------------------------------------------ statements forwarded to the developer
+
+    def add_forward(self, chat_id: int, message_id: int, delete_at: int) -> None:
+        """A message carrying a customer's statement, to be deleted from that chat at delete_at."""
+        with self._write() as c:
+            c.execute("insert or replace into forwards (chat_id, message_id, delete_at) values (?, ?, ?)",
+                      (chat_id, message_id, delete_at))
+
+    def due_forwards(self, now: int) -> list[tuple[int, int]]:
+        """(chat_id, message_id) of every forward whose time has come, oldest first."""
+        return [(chat, msg) for chat, msg in self._read(
+            "select chat_id, message_id from forwards where delete_at <= ? order by delete_at", (now,))]
+
+    def forget_forward(self, chat_id: int, message_id: int) -> None:
+        with self._write() as c:
+            c.execute("delete from forwards where chat_id = ? and message_id = ?", (chat_id, message_id))
 
     # ------------------------------------------------------------ owner's numbers
 
