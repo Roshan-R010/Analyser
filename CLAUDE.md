@@ -35,6 +35,14 @@ statement or password that isn't here. More skips mean private files are missing
   are deleted from that chat within 2 days (`FORWARD_KEEP`, 47 h: Telegram lets a bot delete only within
   48 h); statements are deleted once the report is sent or after 1 hour unused. A code change that breaks a promise must come with an update to the policy.
 
+## Teams
+
+- A plan can be shared by up to 4 people (`TEAM_INCLUDED`), ₹200 per extra person (`PERSON_PRICE_INR`). Design:
+  `docs/superpowers/specs/2026-12-21-team-plans-design.md`. Bot side: `analyser/frontends/team_bot.py`.
+- Every person resolves to a holder (`Accounts.holder_of`: their team's buyer, or themselves). Access, reports
+  and Claude readings count by holder, so code that calls `accounts.access(user_id)` works for members as is.
+  Anything that writes a plan (`extend`, `end`, payment links) must use the holder's id.
+
 ## How a statement is read
 
 1. Known bank: `service.read_file` → `engine.load_statement`, with a profile from
@@ -57,7 +65,8 @@ the owner adds them to `readers/profiles/` by hand.
 - Any change to what is sent needs a test showing that a real name, address and number don't get through
   (see the KOTAK_LIKE / INDIAN_LIKE pages in `tests/test_new_bank.py`).
 - Model: `claude-haiku-5-5` (`layout_ai.DEFAULT_MODEL`), about Rs 0.10 a statement. Don't move to a bigger
-  model unless the owner asks. Customers get 5 Claude readings a day; owners are unlimited.
+  model unless the owner asks. A hidden ceiling of 30 Claude readings a day per team
+  (or single buyer) guards against runaway cost (`AI_DAILY_CAP`); owners are unlimited.
 - Unit tests use `FakeClaude` and cost nothing. A live test costs real money: agree a rupee budget with the
   owner first, and enforce it with one spend ledger shared by every process.
 - Any script that calls the reader needs `if __name__ == "__main__":`. `readers/parallel.py` starts
