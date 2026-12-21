@@ -1098,4 +1098,4 @@ def main() -> int:
     return 0
 
 
-from analyser.frontends.team_bot import leave_cmd, team_cmd  # noqa: E402  (it uses this module)
+from analyser.frontends.team_bot import leave_cmd, team_cmd  # last: team_bot imports this module

@@ -15,7 +15,13 @@ import logging
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from analyser.accounts import PERSON, PERSON_PRICE_INR, TEAM_INCLUDED, Accounts, price_paise
+from analyser.accounts import (
+    PERSON,
+    PERSON_PRICE_INR,
+    TEAM_INCLUDED,
+    Accounts,
+    price_paise,
+)
 from analyser.frontends import tgbot
 
 log = logging.getLogger("analyser.bot")
@@ -69,7 +75,7 @@ async def team_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     code = accounts.team_code(user_id, _name(update))
     if code is None:
-        text, buttons = tgbot.paywall(user_id, context)
+        _, buttons = tgbot.paywall(user_id, context)
         await reply(f"Buy a plan first, then invite your team here (up to {TEAM_INCLUDED} people share one plan).",
                     reply_markup=buttons)
         return
@@ -88,8 +94,8 @@ async def _show_team(update: Update, context, code: str) -> None:
     lines += ["", f"Reports this plan: {acc.reports_used} of {acc.allowance} used, shared by everyone.", "",
               "Send this link to your staff (on WhatsApp, for example). They tap it and they're in:",
               invite_link(context, code), "",
-              f"Up to {TEAM_INCLUDED} people are included. Each extra person is ₹{PERSON_PRICE_INR} "
-              "until the plan's end date."]
+              (f"Up to {TEAM_INCLUDED} people are included. Each extra person is ₹{PERSON_PRICE_INR} "
+               "until the plan's end date.")]
     rows = [[InlineKeyboardButton(f"Remove {m.name}", callback_data=f"team:rm:{m.id}")] for m in team.members]
     rows.append([InlineKeyboardButton("🔗 New link", callback_data="team:new")])
     if context.application.bot_data.get("razorpay") and acc.active:

@@ -1,12 +1,21 @@
 """Teams in the bot: /team, joining through the invite link, Remove, New link, Add a person, /leave."""
 from __future__ import annotations
 
-from test_billing_bot import OWNER, T0, PayChat, clock  # noqa: F401  (clock: the bot's fixed time)
+import pytest
+from test_billing_bot import OWNER, T0, PayChat
 
 from analyser.accounts import DAY
 from analyser.frontends import tgbot
 
 BUYER, MEMBER = 100, 201
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """The bot's time, fixed at T0; a test moves it with clock["now"] = ..."""
+    t = {"now": T0}
+    monkeypatch.setattr(tgbot, "now", lambda: t["now"])
+    return t
 
 
 def chats(tmp_path, *people):
@@ -161,3 +170,86 @@ def test_an_ended_team_can_still_be_joined_and_then_shows_the_plans(tmp_path, cl
     clock["now"] = T0 + 31 * DAY
     join(staff, code)
     assert "ended" in staff.said[-1] and labels(staff), "members may renew an ended team"
+
+
+# ---------------------------------------------------------------- plans, payments and limits for members
+
+def test_a_member_sees_no_pay_buttons_while_the_plan_runs(tmp_path):
+    buyer, staff = chats(tmp_path, MEMBER)
+    join(staff, invite_code(buyer))
+    staff.run(tgbot.plan_cmd)
+    assert "0 of 60 used by the team" in staff.said[-1] and staff.buttons() == []
+    staff.tap("pay:volume")
+    assert "Only Ravi can change the team's plan" in staff.said[-1]
+
+
+def test_the_buyer_can_still_upgrade(tmp_path):
+    buyer, = chats(tmp_path)
+    buyer.run(tgbot.plan_cmd)
+    assert any("More volume" in b for b in labels(buyer))
+
+
+def test_when_the_team_plan_ends_a_member_renews_it_with_extra_people(tmp_path, clock):
+    buyer, *staff = chats(tmp_path, 201, 202, 203, 204, 205)
+    code = invite_code(buyer)
+    buyer.accounts.set_extra_people(BUYER, 2, T0 + 30 * DAY)
+    for c in staff:
+        join(c, code)
+    clock["now"] = T0 + 31 * DAY
+    member = staff[0]
+    member.run(tgbot.report)
+    assert "Your team's plan (Ravi) ended" in member.said[-1]
+    assert "Essential · ₹2,399 · 60 reports" in labels(member)  # 6 people: 2 extra
+    member.tap("pay:essential")
+    link = buyer.accounts.links_of(201)[-1]
+    assert link.tg_id == BUYER and link.amount == 2399_00 and link.extra == 2
+    buyer.rp.pay(link.id)
+    member.tap("check")
+    assert "Payment received" in member.said[-1]
+    assert any(p[0] == BUYER and "A team member renewed your team's plan" in p[1] for p in buyer.pushed)
+    assert buyer.accounts.access(BUYER, clock["now"]).active
+    assert buyer.accounts.team_of(BUYER, clock["now"]).capacity == 6
+
+
+def test_a_paid_extra_person_is_announced(tmp_path):
+    buyer, = chats(tmp_path)
+    buyer.tap("team:person")
+    link = buyer.accounts.links_of(BUYER)[-1]
+    buyer.rp.pay(link.id)
+    buyer.tap("check")
+    assert "One more person can join your team" in buyer.said[-1]
+    assert buyer.accounts.team_of(BUYER, T0).capacity == 5
+
+
+def test_grant_and_revoke_with_a_members_id_act_on_the_buyer(tmp_path):
+    buyer, staff = chats(tmp_path, MEMBER)
+    join(staff, invite_code(buyer))
+    owner = PayChat(tmp_path, user_id=OWNER, accounts=buyer.accounts, rp=buyer.rp)
+    owner.args = [str(MEMBER), "10"]
+    owner.run(tgbot.grant)
+    assert buyer.accounts.access(BUYER, T0).paid_until == T0 + 40 * DAY
+    owner.args = [str(MEMBER)]
+    owner.run(tgbot.revoke)
+    assert not buyer.accounts.access(BUYER, T0).active and not buyer.accounts.access(MEMBER, T0).active
+
+
+def test_the_claude_ceiling_is_30_a_day_per_team(tmp_path):
+    buyer, staff = chats(tmp_path, MEMBER)
+    join(staff, invite_code(buyer))
+    buyer.app.bot_data["layout_reader"] = object()
+    staff.app.bot_data["layout_reader"] = object()
+    assert tgbot.AI_DAILY_CAP == 30
+    for _ in range(29):
+        buyer.accounts.record_ai_read(BUYER, T0)
+    assert tgbot._layout_reader_for(MEMBER, staff.context) is not None
+    buyer.accounts.record_ai_read(MEMBER, T0)
+    assert tgbot._layout_reader_for(MEMBER, staff.context) is None
+    assert tgbot._layout_reader_for(BUYER, buyer.context) is None
+
+
+def test_stats_and_help_mention_teams(tmp_path):
+    buyer, staff = chats(tmp_path, MEMBER)
+    join(staff, invite_code(buyer))
+    assert "/team" in tgbot.HELP
+    text = tgbot.stats_text(buyer.accounts.stats(T0, T0 - 3600), tgbot.PLANS)
+    assert "Teams: 1 (1 members)" in text
