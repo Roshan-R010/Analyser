@@ -6,6 +6,7 @@ the same payment can never add its days twice.
 """
 from __future__ import annotations
 
+import secrets
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -14,6 +15,8 @@ from pathlib import Path
 DAY = 86_400
 REPORT_WINDOW_DAYS = 30  # people who paid before plans: their reports count over the last 30 days
 RENEW_WINDOW_DAYS = 3  # in a plan's last 3 days any plan may be bought; it starts after the current end
+TEAM_INCLUDED = 4  # people who share one plan, the buyer included
+PERSON_PRICE_INR = 200  # each person beyond TEAM_INCLUDED, until the plan's end date
 
 SCHEMA = """
 create table if not exists users (
@@ -49,6 +52,20 @@ create table if not exists forwards (  -- statements sent to the developer, dele
     delete_at  integer not null,
     primary key (chat_id, message_id)
 );
+create table if not exists teams (  -- a buyer's invite code and the extra people they paid for
+    buyer_id     integer primary key,
+    code         text not null unique,
+    buyer_name   text not null default '',
+    extra_people integer not null default 0,
+    extra_until  integer
+);
+create table if not exists team_members (  -- people who use their buyer's plan (one team each)
+    member_id integer primary key,
+    buyer_id  integer not null,
+    name      text not null default '',
+    joined_at integer not null
+);
+create index if not exists members_by_buyer on team_members (buyer_id);
 """
 
 
@@ -128,6 +145,67 @@ def _link(row: tuple) -> Link:
     return Link(*rest, plan=plan or "")
 
 
+@dataclass(frozen=True)
+class Join:
+    """What an invite link did. status: joined, bad_code (unknown or replaced), own_team_link (the buyer
+    tapped their own), already_in, other_team (on another team: leave it first), has_team (has members of
+    their own), own_plan (their own plan still runs, until `until`), full."""
+    status: str
+    buyer_id: int | None = None
+    buyer_name: str = ""
+    until: int | None = None
+
+
+@dataclass(frozen=True)
+class Member:
+    id: int
+    name: str
+    reports: int  # in the buyer's current plan period
+
+
+@dataclass(frozen=True)
+class Team:
+    buyer_id: int
+    buyer_name: str
+    members: list[Member]
+    capacity: int  # people who fit, the buyer included
+    buyer_reports: int = 0
+
+    @property
+    def size(self) -> int:
+        return 1 + len(self.members)
+
+
+# reports and ai_reads rows count for their holder; rows from before teams (holder NULL) for their own person
+_BY_HOLDER = "(holder = ? or (holder is null and tg_id = ?))"
+
+
+def _holder(c: sqlite3.Connection, tg_id: int) -> int:
+    row = c.execute("select buyer_id from team_members where member_id = ?", (tg_id,)).fetchone()
+    return row[0] if row else tg_id
+
+
+def _size(c: sqlite3.Connection, buyer_id: int) -> int:
+    return 1 + c.execute("select count(*) from team_members where buyer_id = ?", (buyer_id,)).fetchone()[0]
+
+
+def _capacity(c: sqlite3.Connection, buyer_id: int, now: int) -> int:
+    row = c.execute("select extra_people, extra_until from teams where buyer_id = ?", (buyer_id,)).fetchone()
+    extra = row[0] if row and row[1] is not None and row[1] >= now else 0
+    return TEAM_INCLUDED + extra
+
+
+def _set_extra(c: sqlite3.Connection, buyer_id: int, people: int, until: int) -> None:
+    c.execute("insert into teams (buyer_id, code, extra_people, extra_until) values (?, ?, ?, ?) "
+              "on conflict (buyer_id) do update set extra_people = excluded.extra_people, "
+              "extra_until = excluded.extra_until", (buyer_id, _new_code(), people, until))
+
+
+def _new_code() -> str:
+    """A random invite code for a t.me/<bot>?start=join_<code> link (letters, digits, _ and -)."""
+    return secrets.token_urlsafe(9)
+
+
 
 @dataclass
 class Stats:
@@ -157,6 +235,8 @@ class Stats:
     ai_today: int
     ai_7d: int
     top_7d: list[tuple[int, int]]
+    teams: int = 0
+    team_members: int = 0
 
 class Accounts:
     def __init__(self, path: str | Path, plans: tuple[Plan, ...] = PLANS):
@@ -165,12 +245,16 @@ class Accounts:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as c:
             c.executescript(SCHEMA)
-            # A database from before there were plans: add the columns (existing rows keep NULL)
-            for table, column in (("users", "plan"), ("payment_links", "plan"),
-                                  ("users", "period_start"), ("users", "allowance")):
+            # A database from before plans or teams: add the columns (existing rows keep NULL)
+            for table, column, kind in (("users", "plan", "text"), ("payment_links", "plan", "text"),
+                                        ("users", "period_start", "integer"), ("users", "allowance", "integer"),
+                                        ("reports", "holder", "integer"), ("ai_reads", "holder", "integer"),
+                                        ("payment_links", "extra", "integer"),
+                                        ("payment_links", "requested_by", "integer")):
                 cols = {row[1] for row in c.execute(f"pragma table_info({table})")}
                 if column not in cols:
-                    c.execute(f"alter table {table} add column {column} {'text' if column == 'plan' else 'integer'}")
+                    c.execute(f"alter table {table} add column {column} {kind}")
+            c.execute("create index if not exists reports_by_holder on reports (holder, at)")
         try:
             self.path.chmod(0o600)  # only the bot's own user reads who paid (no effect on Windows)
         except OSError:
@@ -200,8 +284,9 @@ class Accounts:
     # ------------------------------------------------------------ access
 
     def access(self, tg_id: int, now: int) -> Access:
+        """The plan this person uses: their team's (their buyer's), or their own."""
         with closing(self._connect()) as c:
-            return self._access(c, tg_id, now)
+            return self._access(c, _holder(c, tg_id), now)
 
     def _access(self, c: sqlite3.Connection, tg_id: int, now: int) -> Access:
         row = c.execute("select paid_until, plan, period_start, allowance from users where tg_id = ?",
@@ -211,7 +296,8 @@ class Accounts:
             return Access(active=False, paid_until=None, reports_used=0)
         if start is None:  # paid before plans: the plan's reports over the last 30 days
             start, allowance = now - REPORT_WINDOW_DAYS * DAY, plan_of(plan, self.plans).report_cap
-        used = c.execute("select count(*) from reports where tg_id = ? and at >= ?", (tg_id, start)).fetchone()[0]
+        used = c.execute(f"select count(*) from reports where {_BY_HOLDER} and at >= ?",
+                         (tg_id, tg_id, start)).fetchone()[0]
         return Access(active=now <= until, paid_until=until, reports_used=used, plan=plan, allowance=allowance)
 
     def extend(self, tg_id: int, days: int, now: int, plan: str | None = None) -> int:
@@ -245,8 +331,9 @@ class Accounts:
     # ------------------------------------------------------------ reports
 
     def record_report(self, tg_id: int, now: int) -> None:
+        """A report by this person, counted against their team's plan (or their own)."""
         with self._write() as c:
-            c.execute("insert into reports (tg_id, at) values (?, ?)", (tg_id, now))
+            c.execute("insert into reports (tg_id, at, holder) values (?, ?, ?)", (tg_id, now, _holder(c, tg_id)))
 
     def reports_used(self, tg_id: int, now: int) -> int:
         since = now - REPORT_WINDOW_DAYS * DAY
@@ -255,11 +342,94 @@ class Accounts:
     def record_ai_read(self, tg_id: int, now: int) -> None:
         """One statement for which Claude was asked to name the columns (it costs money)."""
         with self._write() as c:
-            c.execute("insert into ai_reads (tg_id, at) values (?, ?)", (tg_id, now))
+            c.execute("insert into ai_reads (tg_id, at, holder) values (?, ?, ?)", (tg_id, now, _holder(c, tg_id)))
 
     def ai_reads(self, tg_id: int, now: int) -> int:
-        """Claude readings in the last 24 hours."""
-        return self._read("select count(*) from ai_reads where tg_id = ? and at > ?", (tg_id, now - DAY))[0][0]
+        """Claude readings in the last 24 hours by this person's whole team (or by them alone)."""
+        with closing(self._connect()) as c:
+            h = _holder(c, tg_id)
+            return c.execute(f"select count(*) from ai_reads where {_BY_HOLDER} and at > ?",
+                             (h, h, now - DAY)).fetchone()[0]
+
+    # ------------------------------------------------------------ teams
+
+    def holder_of(self, tg_id: int) -> int:
+        """Whose plan this person uses: their team's buyer, or themselves."""
+        with closing(self._connect()) as c:
+            return _holder(c, tg_id)
+
+    def team_code(self, buyer_id: int, name: str, new: bool = False) -> str | None:
+        """The buyer's invite code (a fresh one with new=True, which stops the old link). None for someone
+        who never had a plan, or who is in someone else's team."""
+        with self._write() as c:
+            has_plan = c.execute("select paid_until from users where tg_id = ?", (buyer_id,)).fetchone()
+            if not has_plan or has_plan[0] is None or _holder(c, buyer_id) != buyer_id:
+                return None
+            row = c.execute("select code from teams where buyer_id = ?", (buyer_id,)).fetchone()
+            code = _new_code() if new or row is None else row[0]
+            c.execute("insert into teams (buyer_id, code, buyer_name) values (?, ?, ?) on conflict (buyer_id) "
+                      "do update set code = excluded.code, buyer_name = excluded.buyer_name", (buyer_id, code, name))
+            return code
+
+    def join(self, code: str, tg_id: int, name: str, now: int) -> Join:
+        """Put this person on the team whose invite code this is, if the rules allow (see Join.status)."""
+        with self._write() as c:
+            row = c.execute("select buyer_id, buyer_name from teams where code = ?", (code,)).fetchone()
+            if row is None:
+                return Join("bad_code")
+            buyer, buyer_name = row
+            if buyer == tg_id:
+                return Join("own_team_link", buyer, buyer_name)
+            current = c.execute("select buyer_id from team_members where member_id = ?", (tg_id,)).fetchone()
+            if current:
+                return Join("already_in" if current[0] == buyer else "other_team", buyer, buyer_name)
+            if c.execute("select 1 from team_members where buyer_id = ? limit 1", (tg_id,)).fetchone():
+                return Join("has_team", buyer, buyer_name)
+            own = self._access(c, tg_id, now)
+            if own.active:
+                return Join("own_plan", buyer, buyer_name, own.paid_until)
+            if _size(c, buyer) >= _capacity(c, buyer, now):
+                return Join("full", buyer, buyer_name)
+            c.execute("insert into team_members (member_id, buyer_id, name, joined_at) values (?, ?, ?, ?)",
+                      (tg_id, buyer, name, now))
+            return Join("joined", buyer, buyer_name)
+
+    def leave(self, tg_id: int) -> int | None:
+        """Take this person off their team. The buyer's id, or None when they were on none."""
+        with self._write() as c:
+            row = c.execute("select buyer_id from team_members where member_id = ?", (tg_id,)).fetchone()
+            c.execute("delete from team_members where member_id = ?", (tg_id,))
+            return row[0] if row else None
+
+    def remove(self, buyer_id: int, member_id: int) -> bool:
+        """The buyer takes someone off their own team. False when that person is not on it."""
+        with self._write() as c:
+            return c.execute("delete from team_members where member_id = ? and buyer_id = ?",
+                             (member_id, buyer_id)).rowcount > 0
+
+    def team_of(self, buyer_id: int, now: int) -> Team:
+        """The buyer's team: members with their reports this plan period, and how many people fit."""
+        with closing(self._connect()) as c:
+            row = c.execute("select buyer_name from teams where buyer_id = ?", (buyer_id,)).fetchone()
+            start = c.execute("select period_start from users where tg_id = ?", (buyer_id,)).fetchone()
+            since = start[0] if start and start[0] is not None else now - REPORT_WINDOW_DAYS * DAY
+            count = lambda who, extra="": c.execute(
+                f"select count(*) from reports where tg_id = ? and at >= ? and {_BY_HOLDER}{extra}",
+                (who, since, buyer_id, buyer_id)).fetchone()[0]
+            members = [Member(m, name, count(m)) for m, name in c.execute(
+                "select member_id, name from team_members where buyer_id = ? order by joined_at, member_id",
+                (buyer_id,)).fetchall()]
+            return Team(buyer_id, row[0] if row else "", members, _capacity(c, buyer_id, now), count(buyer_id))
+
+    def set_extra_people(self, buyer_id: int, people: int, until: int) -> None:
+        """The extra people the buyer paid for, valid until `until` (the plan's end date)."""
+        with self._write() as c:
+            _set_extra(c, buyer_id, people, until)
+
+    def extra_needed(self, buyer_id: int) -> int:
+        """People on the team beyond TEAM_INCLUDED: what a renewal charges PERSON_PRICE_INR for."""
+        with closing(self._connect()) as c:
+            return max(0, _size(c, buyer_id) - TEAM_INCLUDED)
 
     # ------------------------------------------------------------ statements forwarded to the developer
 
@@ -321,7 +491,9 @@ class Accounts:
                 ai_today=one("select count(*) from ai_reads where at >= ?", (today_start,)),
                 ai_7d=one("select count(*) from ai_reads where at >= ?", (week,)),
                 top_7d=c.execute("select tg_id, count(*) from reports where at >= ? group by tg_id "
-                                 "order by 2 desc, 1 limit 3", (week,)).fetchall())
+                                 "order by 2 desc, 1 limit 3", (week,)).fetchall(),
+                teams=one("select count(distinct buyer_id) from team_members"),
+                team_members=one("select count(*) from team_members"))
 
     # ------------------------------------------------------------ payment links
 

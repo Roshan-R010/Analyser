@@ -1,0 +1,167 @@
+"""Teams: one plan shared by up to TEAM_INCLUDED people through an invite link, more for PERSON_PRICE_INR each."""
+from __future__ import annotations
+
+import sqlite3
+
+from analyser.accounts import DAY, PERSON_PRICE_INR, TEAM_INCLUDED, Accounts
+
+T0 = 1_800_000_000
+BUYER, A, B, C, D = 100, 201, 202, 203, 204
+
+
+def team(tmp_path):
+    """A buyer on Essential (60 reports) with a fresh invite code."""
+    a = Accounts(tmp_path / "users.db")
+    a.extend(BUYER, 30, T0, plan="essential")
+    return a, a.team_code(BUYER, "Ravi")
+
+
+def test_the_numbers_from_the_design():
+    assert TEAM_INCLUDED == 4 and PERSON_PRICE_INR == 200
+
+
+def test_joining_shares_the_buyers_plan(tmp_path):
+    a, code = team(tmp_path)
+    j = a.join(code, A, "Asha", T0)
+    assert j.status == "joined" and j.buyer_id == BUYER and j.buyer_name == "Ravi"
+    assert a.holder_of(A) == BUYER and a.holder_of(BUYER) == BUYER and a.holder_of(999) == 999
+    acc = a.access(A, T0)
+    assert acc.active and acc.allowance == 60 and acc.paid_until == T0 + 30 * DAY
+
+
+def test_every_report_comes_out_of_the_one_allowance(tmp_path):
+    a, code = team(tmp_path)
+    a.join(code, A, "Asha", T0)
+    a.record_report(A, T0 + 10)
+    a.record_report(A, T0 + 20)
+    a.record_report(BUYER, T0 + 30)
+    assert a.access(BUYER, T0 + 40).reports_used == 3
+    assert a.access(A, T0 + 40).reports_left == 57
+    t = a.team_of(BUYER, T0 + 40)
+    assert t.buyer_name == "Ravi" and [(m.id, m.name, m.reports) for m in t.members] == [(A, "Asha", 2)]
+    assert t.buyer_reports == 1
+
+
+def test_a_leavers_reports_still_count(tmp_path):
+    a, code = team(tmp_path)
+    a.join(code, A, "Asha", T0)
+    a.record_report(A, T0 + 10)
+    assert a.leave(A) == BUYER
+    assert a.access(BUYER, T0 + 20).reports_used == 1
+    assert not a.access(A, T0 + 20).active, "back to no plan of their own"
+
+
+def test_claude_readings_count_per_team(tmp_path):
+    a, code = team(tmp_path)
+    a.join(code, A, "Asha", T0)
+    a.record_ai_read(A, T0)
+    a.record_ai_read(BUYER, T0)
+    assert a.ai_reads(BUYER, T0 + 1) == 2 and a.ai_reads(A, T0 + 1) == 2
+
+
+def test_four_people_including_the_buyer(tmp_path):
+    a, code = team(tmp_path)
+    assert [a.join(code, p, "x", T0).status for p in (A, B, C)] == ["joined"] * 3
+    assert a.team_of(BUYER, T0).capacity == 4
+    j = a.join(code, D, "Dev", T0)
+    assert j.status == "full" and j.buyer_id == BUYER
+    assert a.holder_of(D) == D
+
+
+def test_a_bought_extra_person_makes_room_until_the_end_date(tmp_path):
+    a, code = team(tmp_path)
+    for p in (A, B, C):
+        a.join(code, p, "x", T0)
+    a.set_extra_people(BUYER, 1, T0 + 30 * DAY)
+    assert a.team_of(BUYER, T0).capacity == 5
+    assert a.join(code, D, "Dev", T0).status == "joined"
+    assert a.team_of(BUYER, T0 + 31 * DAY).capacity == 4, "extra places end with the plan"
+
+
+def test_extra_needed_counts_people_beyond_four(tmp_path):
+    a, code = team(tmp_path)
+    assert a.extra_needed(BUYER) == 0
+    a.set_extra_people(BUYER, 2, T0 + 30 * DAY)
+    for p in (A, B, C, D, 205):
+        a.join(code, p, "x", T0)
+    assert a.extra_needed(BUYER) == 2  # 6 people
+    a.remove(BUYER, 205)
+    assert a.extra_needed(BUYER) == 1
+
+
+def test_a_paid_place_stays_when_its_person_leaves(tmp_path):
+    a, code = team(tmp_path)
+    a.set_extra_people(BUYER, 1, T0 + 30 * DAY)
+    for p in (A, B, C, D):
+        a.join(code, p, "x", T0)
+    a.leave(D)
+    assert a.join(code, 205, "New", T0).status == "joined"
+
+
+def test_a_new_link_stops_the_old_one(tmp_path):
+    a, code = team(tmp_path)
+    assert a.team_code(BUYER, "Ravi") == code, "the same link until a new one is asked for"
+    new = a.team_code(BUYER, "Ravi", new=True)
+    assert new != code
+    assert a.join(code, A, "Asha", T0).status == "bad_code"
+    assert a.join(new, A, "Asha", T0).status == "joined"
+
+
+def test_codes_are_random_and_fit_a_telegram_start_link(tmp_path):
+    _, code = team(tmp_path)
+    assert 8 <= len(code) <= 40 and all(ch.isalnum() or ch in "_-" for ch in code)
+    assert str(BUYER) not in code
+
+
+def test_who_cannot_join(tmp_path):
+    a, code = team(tmp_path)
+    assert a.join("nope", A, "x", T0).status == "bad_code"
+    assert a.join(code, BUYER, "Ravi", T0).status == "own_team_link"
+    a.join(code, A, "Asha", T0)
+    assert a.join(code, A, "Asha", T0).status == "already_in"
+    a.extend(B, 30, T0)
+    j = a.join(code, B, "Bala", T0)
+    assert j.status == "own_plan" and j.until == T0 + 30 * DAY
+    other = a.team_code(B, "Bala")
+    assert a.join(other, A, "Asha", T0).status == "other_team"
+    a.join(other, C, "Chitra", T0)  # B now has a team
+    a.end(B, T0 + 1)
+    assert a.join(code, B, "Bala", T0 + 2).status == "has_team", "a buyer with members can't join another team"
+
+
+def test_someone_whose_own_plan_ended_can_join(tmp_path):
+    a, code = team(tmp_path)
+    a.extend(A, 30, T0 - 40 * DAY)
+    assert a.join(code, A, "Asha", T0).status == "joined"
+
+
+def test_remove_only_works_on_the_buyers_own_members(tmp_path):
+    a, code = team(tmp_path)
+    a.join(code, A, "Asha", T0)
+    assert not a.remove(999, A)
+    assert a.remove(BUYER, A) and a.holder_of(A) == A
+    assert not a.remove(BUYER, A)
+
+
+def test_a_team_with_no_plan_record_has_no_link(tmp_path):
+    a = Accounts(tmp_path / "users.db")
+    assert a.team_code(BUYER, "Ravi") is None
+
+
+def test_stats_count_teams_and_members(tmp_path):
+    a, code = team(tmp_path)
+    a.join(code, A, "Asha", T0)
+    a.join(code, B, "Bala", T0)
+    s = a.stats(T0, T0 - 3600)
+    assert s.teams == 1 and s.team_members == 2
+
+
+def test_an_old_database_gains_the_team_columns(tmp_path):
+    db = tmp_path / "users.db"
+    with sqlite3.connect(db) as c:
+        c.executescript("create table reports (tg_id integer not null, at integer not null);"
+                        "create table ai_reads (tg_id integer not null, at integer not null);"
+                        "insert into reports values (5, 1);")
+    a = Accounts(db)
+    a.extend(5, 30, 0)
+    assert a.access(5, 2).reports_used == 1, "old rows count for the person who made them"
