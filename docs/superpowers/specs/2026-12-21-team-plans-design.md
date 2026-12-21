@@ -14,18 +14,22 @@ pays for is the report allowance, so the number of people should not cost more.
   The bot replies with an invite link, `https://t.me/<bot>?start=join_<code>`, a list of members
   (name, reports this period), a **Remove** button per member and a **New link** button.
 - The buyer forwards the link on WhatsApp. A staff member taps it, Telegram opens the bot, and they are on
-  the team: "You're on <buyer's name>'s team: Essential plan, 41 of 60 reports left, ends 20 Jan 2027."
+  the team: "You're in a team now (<buyer's name>). Essential plan: 41 of 60 reports left, ends 20 Jan 2027."
 - The buyer gets a message each time someone joins: "<name> joined your team." with a **Remove** button.
 - Every report by anyone on the team comes out of the buyer's plan allowance (20 / 60 / 120).
-- `/plan` for a member shows the team plan, reports left and the end date, with no Pay buttons:
-  "Only <buyer's name> can renew it." A member can send `/leave`.
-- When the plan ends, every member gets the paywall text: "Your team's plan has ended. Ask <buyer's name>
-  to renew." Renewal reminders go to the buyer only.
+- `/plan` for a member: "You're in a team (<buyer's name>)", the plan, reports left and the end date.
+  While the plan runs there are no Pay buttons. A member can send `/leave`.
+- When the plan ends, everyone on the team sees the plan buttons, members too. Whoever pays renews the
+  team's plan (the same as the buyer renewing): the team stays together and the payer is told
+  "Paid: your team's plan runs until <date>." Renewal reminders before the end go to the buyer only.
 
 ## Rules
 
 - No member limit and no extra charge. The shared allowance is the only limit.
-- Claude readings: 5 a day per team (buyer and members together), the same cost as one customer today.
+- Claude readings: no daily limit a customer would notice. The 5-a-day limit per customer goes, for everyone
+  (teams and single buyers): when Claude cannot help, the PDF reaches the developer anyway, so a limit only
+  blocks customers. A hidden safety ceiling of 30 a day per team (or single buyer) stays, against runaway
+  cost; past it a file is treated as unreadable and forwarded to the developer, as today.
 - One team at a time. Someone with their own running plan cannot join a team: "You have your own plan
   until <date>. Join when it ends, or keep using yours." Someone already on a team is told to `/leave` first.
 - The buyer cannot join their own team. Owners (`ALLOWED_USERS`) never need a team: a join link does
@@ -37,7 +41,8 @@ pays for is the report allowance, so the number of people should not cost more.
   from then on. Their statements in progress are dropped as with Start over.
 - Privacy between members: each person's statements and reports stay in their own chat. The buyer sees
   only members' names and report counts, never their statements or reports.
-- `/grant ID ...` and `/revoke ID` act on the buyer; members follow the buyer's plan.
+- `/grant ID ...` and `/revoke ID` act on the buyer (given a member's id, on their team's buyer);
+  members follow the buyer's plan.
 - Refunds: "made no more than 1 report on that plan" counts the whole team's reports.
 - `/stats` counts reports per person as today, plus the number of teams and members.
 
