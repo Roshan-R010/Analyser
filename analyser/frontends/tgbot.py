@@ -8,7 +8,10 @@ Chat flow
     /clear            forget everything sent so far
     /myid             shows your Telegram id
     /plan             your plan: days left, reports used, pay or renew
-    /grant ID DAYS    owner only: give someone free days
+    /grant ID DAYS [PLAN] [paid]  owner only: give someone days on a plan; with 'paid' they get the
+                      payment message (for someone who paid you outside the bot)
+    /revoke ID        owner only: end someone's plan now (after a refund)
+    /stats            admin only: reports, customers, payments, plans and Claude readings
     /notify ID        owner only: tell someone the format of their statement now works
 
 Statements the reader cannot handle
@@ -504,27 +507,106 @@ async def _billing_loop(app) -> None:
 
 
 async def grant(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Owner only: /grant ID DAYS [PLAN] gives someone free days (a demo, a goodwill gift) on a plan
-    (starter, essential or volume; essential when not named)."""
+    """Owner only: /grant ID DAYS [PLAN] [paid] gives someone days on a plan (starter, essential or volume;
+    essential when not named): free days (a demo, a goodwill gift), or, with "paid", days they paid the
+    owner for outside the bot, announced with the same message as a payment."""
     user_id = update.effective_user.id
     if not is_owner(user_id, context):
         log.info("refused /grant from %s", user_id)
         return
     accounts: Accounts | None = context.application.bot_data.get("accounts")
-    args = context.args or []
+    args = list(context.args or [])
+    paid = bool(args) and args[-1].lower() == "paid"
+    if paid:
+        args.pop()
     plans = {p.id: p for p in _plans(context.application.bot_data)}
     plan_id = args[2].lower() if len(args) == 3 else DEFAULT_PLAN
     if (not accounts or len(args) not in (2, 3) or not args[0].isdigit() or not args[1].isdigit()
             or not 0 < int(args[1]) <= 366 or plan_id not in plans):
-        await update.message.reply_text("Use: /grant ID DAYS [PLAN]   for example /grant 12345678 30 volume\n"
+        await update.message.reply_text("Use: /grant ID DAYS [PLAN] [paid]   for example /grant 12345678 30 volume\n"
+                                        "Add paid if they paid you outside the bot: they get the payment message.\n"
                                         f"Plans: {', '.join(plans)}")
         return
     who, days = int(args[0]), int(args[1])
     until = accounts.extend(who, days, now(), plan=plan_id)
-    log.info("owner %s granted %s days to %s", user_id, days, who)
-    await _push(context.bot, who, f"✓ You've been given {days} days of StatementSense, until {date_text(until)}.\n"
-                                  "Send your statement PDFs to start.", MENU)
+    log.info("owner %s granted %s days to %s%s", user_id, days, who, " (paid)" if paid else "")
+    text = (paid_text(until, plans[plan_id]) if paid else
+            f"✓ You've been given {days} days of StatementSense, until {date_text(until)}.\n"
+            "Send your statement PDFs to start.")
+    await _push(context.bot, who, text, MENU)
     await update.message.reply_text(f"Done: {who} now has access until {date_text(until)}.")
+
+
+def stats_text(s, plans: tuple[Plan, ...]) -> str:
+    """The /stats message: plain lines, rupees with Indian commas."""
+    name = {p.id: p.name for p in plans}
+    money = lambda n: f"₹{n:,}"
+    plan_list = lambda counts: ", ".join(f"{name.get(k, k)} {v}" for k, v in sorted(counts.items())) or "none"
+    top = ", ".join(f"{who} ({n})" for who, n in s.top_7d) or "none"
+    lines = [
+        "📊 StatementSense",
+        "",
+        "Reports",
+        f"  Today: {s.reports_today}   Yesterday: {s.reports_yesterday}",
+        f"  Last 7 days: {s.reports_7d}   Last 30 days: {s.reports_30d}   All time: {s.reports_all}",
+        f"  People today: {s.people_today}   People in 7 days: {s.people_7d}",
+        f"  Most reports in 7 days: {top}",
+        "",
+        "Payments",
+        f"  Today: {s.paid_today} ({money(s.paid_today_inr)})",
+        f"  Last 7 days: {s.paid_7d} ({money(s.paid_7d_inr)})",
+        f"  Last 30 days: {s.paid_30d} ({money(s.paid_30d_inr)}): {plan_list(s.paid_30d_by_plan)}",
+        f"  All time: {s.paid_all} ({money(s.paid_all_inr)})",
+        f"  New customers in 30 days: {s.new_customers_30d}",
+        f"  Payment links waiting: {s.waiting_links}",
+        "",
+        "Plans",
+        f"  Active: {sum(s.active.values())} ({plan_list(s.active)})",
+        f"  Ending in 3 days: {s.ending_soon}   Ended in the last 7 days: {s.ended_7d}",
+        "",
+        f"Claude readings (new banks): today {s.ai_today}, last 7 days {s.ai_7d}",
+    ]
+    if s.refunds_needed:
+        lines += ["", f"⚠ Refunds needed: {s.refunds_needed} (paid for a second plan; refund in Razorpay)"]
+    return "\n".join(lines)
+
+
+async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Admin only (ADMIN_ID, or every owner when it is not set): /stats shows the numbers."""
+    user_id = update.effective_user.id
+    data = context.application.bot_data
+    admin = data.get("admin")
+    if (admin and user_id != admin) or not is_owner(user_id, context):
+        log.info("refused /stats from %s", user_id)
+        return
+    accounts: Accounts | None = data.get("accounts")
+    if not accounts:
+        await update.message.reply_text("No accounts yet.")
+        return
+    t = now()
+    midnight = datetime.fromtimestamp(t, IST).replace(hour=0, minute=0, second=0, microsecond=0)
+    await update.message.reply_text(stats_text(accounts.stats(t, int(midnight.timestamp())), _plans(data)))
+
+
+async def revoke(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Owner only: /revoke ID ends someone's plan now, for example after refunding them. They are not
+    messaged; the next time they use the bot they see the plans."""
+    user_id = update.effective_user.id
+    if not is_owner(user_id, context):
+        log.info("refused /revoke from %s", user_id)
+        return
+    accounts: Accounts | None = context.application.bot_data.get("accounts")
+    args = context.args or []
+    if not accounts or len(args) != 1 or not args[0].isdigit():
+        await update.message.reply_text("Use: /revoke ID   for example /revoke 12345678")
+        return
+    who = int(args[0])
+    if accounts.end(who, now()):
+        log.info("owner %s ended the plan of %s", user_id, who)
+        await update.message.reply_text(f"Done: {who}'s plan has ended. Refund them in the Razorpay dashboard "
+                                        "if you haven't yet.")
+    else:
+        await update.message.reply_text(f"{who} has no active plan.")
 
 
 @in_turn
@@ -833,6 +915,8 @@ def build_app(token: str, allowed_ids: set[int], accounts: Accounts | None = Non
     app.add_handler(CommandHandler("report", report))
     app.add_handler(CommandHandler("plan", plan_cmd))
     app.add_handler(CommandHandler("grant", grant))
+    app.add_handler(CommandHandler("revoke", revoke))
+    app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("notify", notify))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.Document.ALL, on_document))

@@ -175,3 +175,43 @@ def test_which_plans_can_be_bought(tmp_path):
         a.record_report(5, T0 + DAY)
     assert ids(a.access(5, T0 + DAY), T0 + DAY) == ["starter", "essential", "volume"], "out of reports: any"
     assert ids(a.access(5, T0 + 31 * DAY), T0 + 31 * DAY) == ["starter", "essential", "volume"], "ended: any"
+
+
+def test_ending_a_plan_stops_it_now_and_says_whether_there_was_one(tmp_path):
+    a = Accounts(tmp_path / "users.db")
+    a.extend(5, 30, T0)
+    assert a.end(5, T0 + DAY) is True
+    assert not a.access(5, T0 + DAY).active
+    assert list(buyable(a.access(5, T0 + DAY), T0 + DAY, PLANS)) == list(PLANS), "they can buy any plan again"
+    assert a.end(5, T0 + DAY) is False, "nothing left to end"
+    assert a.end(6, T0) is False, "never had a plan"
+
+
+def test_stats_count_reports_payments_plans_and_claude_reads(tmp_path):
+    a = Accounts(tmp_path / "users.db")
+    today = T0 - 5 * 3600  # midnight, five hours before "now"
+    # Payments: one today (Starter), one 3 days ago (More volume), one 40 days ago (Essential).
+    a.add_link("plink_A", 1, "u", 89900, 30, T0 + DAY, T0 - 3600, plan="starter")
+    a.settle_link("plink_A", T0 - 3600)
+    a.add_link("plink_B", 2, "u", 219900, 30, T0, T0 - 3 * DAY, plan="volume")
+    a.settle_link("plink_B", T0 - 3 * DAY)
+    a.add_link("plink_C", 3, "u", 199900, 30, T0 - 39 * DAY, T0 - 40 * DAY, plan="essential")
+    a.settle_link("plink_C", T0 - 40 * DAY)
+    a.add_link("plink_D", 4, "u", 89900, 30, T0 + DAY, T0 - 60, plan="starter")  # still waiting
+    # Reports: 3 today by 2 people, 1 yesterday, 1 ten days ago.
+    for who, at in ((1, T0 - 60), (1, T0 - 120), (2, T0 - 180), (2, today - 60), (3, T0 - 10 * DAY)):
+        a.record_report(who, at)
+    a.record_ai_read(1, T0 - 60)
+    a.extend(5, 2, T0, plan="essential")  # a plan that ends within 3 days
+    s = a.stats(T0, today)
+    assert (s.reports_today, s.reports_yesterday, s.reports_7d, s.reports_30d, s.reports_all) == (3, 1, 4, 5, 5)
+    assert (s.people_today, s.people_7d) == (2, 2)
+    assert (s.paid_today, s.paid_today_inr) == (1, 899)
+    assert (s.paid_7d, s.paid_7d_inr) == (2, 3098)
+    assert (s.paid_30d, s.paid_all, s.paid_all_inr) == (2, 3, 5097)
+    assert s.new_customers_30d == 2
+    assert s.active == {"starter": 1, "volume": 1, "essential": 1}
+    assert s.ending_soon == 1, "the 2-day plan ends within 3 days"
+    assert s.waiting_links == 1 and s.refunds_needed == 0
+    assert s.ai_today == 1
+    assert s.top_7d[0] == (1, 2) or s.top_7d[0] == (2, 2)

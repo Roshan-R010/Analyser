@@ -1,0 +1,71 @@
+# StatementSense (Analyser)
+
+Reads Indian bank statement PDFs, checks that every balance adds up, and makes an analysis report.
+Sold as a paid Telegram bot. Setup, report-making and how to add a bank are in `README.md`.
+
+## Commands (Windows, from this folder)
+
+- Tests, all: `.venv\Scripts\python.exe -m pytest -q` (takes 6–12 minutes; run it in the background)
+- Tests, one area: `.venv\Scripts\python.exe -m pytest -q tests/test_new_bank.py tests/test_new_bank_files.py`
+- Lint: `.venv\Scripts\python.exe -m ruff check .`
+- One report: `.venv\Scripts\python.exe cli.py statement.pdf` (`--check-only` reads and balance-checks only)
+- Bot: `.venv\Scripts\python.exe run_bot.py`. Read "The live bot" first.
+
+Run the full suite before you say a change is done, and report the real pass/fail counts. On this laptop 3
+tests are skipped, which is expected: 2 need POSIX file permissions (Linux only), and 1 needs a private
+statement or password that isn't here. More skips mean private files are missing.
+
+## The live bot: never start it from this laptop with the live token
+
+- Live bot: AWS Lightsail, systemd service `analyser-bot` in `/home/ubuntu/Analyser`. Logs:
+  `journalctl -u analyser-bot`. The local `logs/bot.log` is stale.
+- The laptop `.env` holds the TEST bot (@StatementSenseTestbot). Two copies polling with one token break
+  the live bot (`telegram.error.Conflict`). Check the token's bot id before running `run_bot.py`.
+- A change reaches customers only after it is on the branch the server runs, then `git pull` and
+  `sudo systemctl restart analyser-bot` on the server. Ask the owner to run server commands and paste
+  the output.
+- The server `.env` is separate from this one: a setting changed here (e.g. `CLAUDE_MODEL`) is not changed there.
+
+## Private data
+
+- Real statements, their passwords and reports never go into git: `tests/statements/`, `tests/expected/`,
+  `tests/reports/`, `*.pdf`, `passwords.txt`, `.env`, `data/*.db`, `out/`, `logs/` (see `.gitignore`).
+- Never print or paste `.env` values or `passwords.txt`. To check a setting, show only whether it is set.
+- Public promises (privacy policy on telegra.ph, text in `../botfather/`): forwarded new-bank PDFs are
+  deleted within 7 days; statements are deleted once the report is sent or after 1 hour unused. A code change
+  that breaks a promise must come with an update to the policy.
+
+## How a statement is read
+
+1. Known bank: `service.read_file` → `engine.load_statement`, with a profile from
+   `analyser/readers/profiles/*.yaml` (detected by IFSC/header patterns in `detect.py`).
+2. Unknown bank or changed layout (`new_layout.py`):
+   - 2a (free): try our generic reader, then each bank's reader settings ("the pool").
+   - 2b (Claude): `layout_ai.LayoutReader` sends page 1's hidden text. Claude names the columns, the bank,
+     and the line and cells where the holder's name is. Our own reader then reads every page.
+3. A statement is used only when every balance adds up (`verify.py`). A file whose balances don't add up
+   is refused, never shown wrong.
+
+When 2a/2b works, the owner gets the PDF and a suggested profile. Profiles are never saved automatically:
+the owner adds them to `readers/profiles/` by hand.
+
+## Claude API rules
+
+- Nothing reaches Claude unless it has gone through `layout_ai.hide_private`. Only text is sent, never the
+  PDF or an image. Names and addresses are hidden with or without a label. Claude points at the holder's
+  name and we read it from our own copy, so a name never reaches Claude.
+- Any change to what is sent needs a test showing that a real name, address and number don't get through
+  (see the KOTAK_LIKE / INDIAN_LIKE pages in `tests/test_new_bank.py`).
+- Model: `claude-haiku-5-5` (`layout_ai.DEFAULT_MODEL`), about Rs 0.10 a statement. Don't move to a bigger
+  model unless the owner asks. Customers get 5 Claude readings a day; owners are unlimited.
+- Unit tests use `FakeClaude` and cost nothing. A live test costs real money: agree a rupee budget with the
+  owner first, and enforce it with one spend ledger shared by every process.
+- Any script that calls the reader needs `if __name__ == "__main__":`. `readers/parallel.py` starts
+  `spawn` worker processes, which re-run an unguarded script, so every paid call gets repeated.
+  This once cost Rs 16 in duplicate calls.
+
+## Working style
+
+- Write a failing test first, then the fix. Check against the real statements in `tests/statements/`.
+- Work in tested steps without stopping for approval in between, and report clearly at the end.
+- Say what is verified and what is not. Don't claim checks ran unless you ran them in this session.

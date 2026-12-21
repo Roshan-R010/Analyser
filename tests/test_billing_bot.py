@@ -10,7 +10,7 @@ import pytest
 from test_tgbot import Chat
 
 from analyser import service
-from analyser.accounts import DAY, PLANS, Accounts, Plan
+from analyser.accounts import DAY, PLANS, Accounts, Plan, plan_of
 from analyser.frontends import tgbot
 from analyser.frontends.razorpay import PaymentLink, RazorpayError
 
@@ -512,3 +512,58 @@ def test_a_payment_that_would_be_a_second_plan_is_not_added_and_the_owner_is_tol
     to_me = " ".join(c.said[-2:] + [t for who, t, _ in c.pushed if who == ME])
     assert to_owner and "refund" in to_owner[0].lower() and str(ME) in to_owner[0]
     assert "refund" in to_me.lower()
+
+
+def test_grant_paid_sends_the_same_message_as_a_payment(tmp_path):
+    c = PayChat(tmp_path, user_id=OWNER)
+    c.args = ["55", "10", "volume", "paid"]
+    c.run(tgbot.grant)
+    assert c.accounts.access(55, T0).plan == "volume" and c.accounts.access(55, T0).paid_until == T0 + 10 * DAY
+    who, text, _ = c.pushed[0]
+    assert who == 55 and text == tgbot.paid_text(T0 + 10 * DAY, plan_of("volume"))
+    assert "given" not in text
+
+
+def test_grant_paid_works_without_naming_a_plan(tmp_path):
+    c = PayChat(tmp_path, user_id=OWNER)
+    c.args = ["55", "7", "PAID"]
+    c.run(tgbot.grant)
+    assert c.accounts.access(55, T0).plan == "essential" and "Payment received" in c.pushed[0][1]
+
+
+def test_owner_can_revoke_a_plan_and_the_person_is_not_messaged(tmp_path):
+    c = PayChat(tmp_path, user_id=OWNER)
+    c.accounts.extend(55, 30, T0, plan="starter")
+    c.args = ["55"]
+    c.run(tgbot.revoke)
+    assert not c.accounts.access(55, T0).active
+    assert not c.pushed
+    assert "55" in c.said[-1] and "ended" in c.said[-1]
+
+
+def test_revoke_is_owner_only_and_checks_its_input(tmp_path):
+    c = PayChat(tmp_path, user_id=ME)
+    c.accounts.extend(55, 30, T0)
+    c.args = ["55"]
+    c.run(tgbot.revoke)
+    assert c.accounts.access(55, T0).active
+    o = PayChat(tmp_path, user_id=OWNER, accounts=c.accounts)
+    o.args = ["abc"]
+    o.run(tgbot.revoke)
+    assert "/revoke" in o.said[-1]
+    o.args = ["77"]
+    o.run(tgbot.revoke)
+    assert "no active plan" in o.said[-1]
+
+
+def test_stats_are_for_the_admin_only(tmp_path):
+    c = PayChat(tmp_path, user_id=OWNER)
+    c.app.bot_data["admin"] = OWNER
+    c.accounts.record_report(55, T0 - 60)
+    c.run(tgbot.stats)
+    assert "Reports" in c.said[-1] and "Today" in c.said[-1]
+    other_owner = PayChat(tmp_path, user_id=ME, accounts=c.accounts)
+    other_owner.app.bot_data["allowed"] = {ME, OWNER}
+    other_owner.app.bot_data["admin"] = OWNER
+    other_owner.run(tgbot.stats)
+    assert not other_owner.said, "another owner is not the admin: no answer"

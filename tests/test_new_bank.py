@@ -85,7 +85,7 @@ ODD_PAGE = page_text(odd_statement()[0])
 def answer(**over) -> dict:
     data = {"is_bank_statement": True, "bank_name": "Odd Bank",
             "columns": [{"heading": h, "field": f} for h, f in ODD_NAMES.items()],
-            "holder": "", "period_from": "", "period_to": "", "description_join": "space",
+            "holder_line": 0, "holder_cells": [], "period_from": "", "period_to": "", "description_join": "space",
             "rows_split_across_pages": False, "grouped_balance": False, "description_spills": False}
     data.update(over)
     return data
@@ -143,11 +143,46 @@ def test_no_usable_table_is_no_answer():
     assert to_hint(answer(is_bank_statement=False), ODD_PAGE) is None
 
 
-def test_a_holder_not_printed_on_the_page_is_dropped():
-    page = "[x=40] RAMESH TRADERS\n" + ODD_PAGE
-    assert to_hint(answer(holder="RAMESH TRADERS"), page).holder == "RAMESH TRADERS"
-    assert to_hint(answer(holder="SURESH KUMAR"), page).holder == ""
-    assert to_hint(answer(holder="xxxxxx xxxxxxx"), "[x=40] xxxxxx xxxxxxx\n" + ODD_PAGE).holder == ""
+def test_claude_points_at_the_name_and_we_read_it_from_our_own_copy():
+    page = "[x=40] RAMESH TRADERS  [x=348] Account No. 1234567890\n" + ODD_PAGE
+    claude = FakeClaude(answer(holder_line=1, holder_cells=[40]))
+    hint = LayoutReader(claude).read(page)
+    assert hint.holder == "RAMESH TRADERS"
+    sent = claude.requests[0]["messages"][0]["content"]
+    assert "RAMESH" not in sent and "TRADERS" not in sent
+
+
+def test_a_label_or_title_in_the_pointed_cell_is_not_part_of_the_name():
+    page = "[x=40] Customer Name: M/S. RAMESH TRADERS\n" + ODD_PAGE
+    assert LayoutReader(FakeClaude(answer(holder_line=1, holder_cells=[40]))).read(page).holder == "RAMESH TRADERS"
+
+
+def test_a_pointer_to_nothing_or_to_a_number_gives_no_name():
+    page = "[x=40] RAMESH TRADERS  [x=348] Account No. 1234567890\n" + ODD_PAGE
+    for line, cells in [(0, []), (999, [40]), (1, [348]), (1, [77]), (-3, [40])]:
+        assert LayoutReader(FakeClaude(answer(holder_line=line, holder_cells=cells))).read(page).holder == "", (line, cells)
+
+
+def test_two_customers_on_one_layout_each_get_their_own_name():
+    # their pages hide to the same text, so the second is answered from memory: the name must not be
+    one = "[x=40] RAMESH TRADERS\n" + ODD_PAGE
+    two = "[x=40] SURESH TEXTILE\n" + ODD_PAGE
+    claude = FakeClaude(answer(holder_line=1, holder_cells=[40]))
+    reader = LayoutReader(claude)
+    assert reader.read(one).holder == "RAMESH TRADERS"
+    assert reader.read(two).holder == "SURESH TEXTILE" and len(claude.requests) == 1
+
+
+def test_sri_in_a_business_name_is_kept():
+    page = "[x=40] SRI VELAN METALS\n" + ODD_PAGE
+    assert LayoutReader(FakeClaude(answer(holder_line=1, holder_cells=[40]))).read(page).holder == "SRI VELAN METALS"
+
+
+def test_lines_are_numbered_for_claude_to_point_at():
+    claude = FakeClaude(answer())
+    LayoutReader(claude).read(ODD_PAGE)
+    sent = claude.requests[0]["messages"][0]["content"].split("\n")
+    assert sent[1].startswith("1| [x=40] Tran Dt") and sent[2].startswith("2| ")
 
 
 # ---------------------------------------------------------------- what Claude is sent is hidden first
@@ -180,6 +215,90 @@ def test_headings_bank_name_and_dates_stay():
                  "Txn Date  [x=100] Particulars  [x=300] Withdrawal (Dr)  [x=380] Deposit (Cr)  [x=460] Balance",
                  "01-04-2024", "02 Apr 2024", "[x=460]"):
         assert kept in hidden, kept
+
+
+# laid out like real statements that leaked a name and an address before (made-up details)
+KOTAK_LIKE = """[x=36] Account Statement
+[x=36] 01 Jan 2026 - 07 Dec 2026
+[x=348] Account No. 1234567890
+[x=38] SRI VELAN METALS AND ALLOYS
+[x=348] Account Type Current
+[x=38] CRN 123456
+[x=348] Branch Coimbatore - Kamaraj Road
+[x=38] Sf 123 4 Vk Village Site
+[x=348] Account Status Active
+[x=38] 18 2nd Cross Maheswari
+[x=348] Nominee Registered Yes
+[x=38] Nagar Peelamedu Coimbatore
+[x=38] Coimbatore - 641004  [x=348] Currency INDIAN RUPEE
+[x=38] Tamilnadu - India
+[x=38] MICR 641485002 IFSC Code KKBK0000123
+[x=223] Current Account Transactions
+[x=44] #  [x=75] Date  [x=124] Description  [x=280] Chq/Ref. No.  [x=355] Withdrawal (Dr.)  [x=429] Deposit (Cr.)  [x=498] Balance
+[x=39] -  [x=70] -  [x=119] Opening Balance  [x=275] -  [x=416] -  [x=485] -  [x=520] 1,23,456.00
+[x=39] 1  [x=73] 01 Jan 2026 UPI/RAMESH/okaxis  [x=401] 50.00  [x=520] 1,23,406.00"""
+
+INDIAN_LIKE = """[x=218] ACCOUNT STATEMENT
+[x=220] For period: 24 Sep 2026 - 23 Nov 2026
+[x=50] ACCOUNT DETAILS  [x=347] ACCOUNT SUMMARY
+[x=50] Account Holder SURE  [x=150] K.M.SELVAM AND SONS
+[x=50] Account Number  [x=197] 6123456789  [x=347] Total Credits  [x=467] + INR 1,234,567.00
+[x=50] Customer's Address  [x=164] 12, JEEVA NAGAR
+[x=163] 1ST STREET V.O.C.
+[x=209] STREET,
+[x=180] JAIHINDPURAM
+[x=167] MADURAI - 625011
+[x=50] Branch Name  [x=190] T V S NAGAR
+[x=50] IFSC  [x=194] IDIB000T123
+[x=50] ACCOUNT ACTIVITY
+[x=87] Date  [x=156] Transaction Details  [x=291] Debits  [x=384] Credits  [x=478] Balance
+[x=72] 24 Sep 2026  [x=145] TRANSFER TO  [x=275] INR 10,000.00  [x=401] -  [x=465] INR 90,000.00"""
+
+
+def test_a_name_or_address_without_a_label_is_hidden_too():
+    for page, private in [
+        (KOTAK_LIKE, ("SRI", "VELAN", "METALS", "ALLOYS", "Coimbatore", "Kamaraj", "Village", "Maheswari",
+                      "Peelamedu", "Tamilnadu", "India")),
+        (INDIAN_LIKE, ("SURE", "SELVAM", "SONS", "JEEVA", "NAGAR", "JAIHINDPURAM", "MADURAI", "T V S", "STREET")),
+    ]:
+        hidden = hide_private(page)
+        for word in private:
+            assert word not in hidden, word
+
+
+def test_labels_headings_ifsc_bank_code_and_dates_stay_for_claude():
+    hidden = hide_private(KOTAK_LIKE)
+    for kept in ("Account Statement", "01 Jan 2026 - 07 Dec 2026", "Account No.", "Account Type Current", "Branch",
+                 "IFSC Code KKBK", "Date  [x=124] Description  [x=280] Chq/Ref. No.  [x=355] Withdrawal (Dr.)  "
+                 "[x=429] Deposit (Cr.)  [x=498] Balance"):
+        assert kept in hidden, kept
+    hidden = hide_private(INDIAN_LIKE)
+    for kept in ("For period: 24 Sep 2026 - 23 Nov 2026", "Account Holder", "Customer's Address", "IFSC  [x=194] IDIB",
+                 "Date  [x=156] Transaction Details  [x=291] Debits  [x=384] Credits  [x=478] Balance"):
+        assert kept in hidden, kept
+
+
+def test_a_summary_with_dates_and_amounts_above_the_table_does_not_hide_the_headings():
+    # laid out like a real DBS statement: its summary lines look like entries (a date and an amount)
+    page = """[x=37] Account Number :  [x=151] 8811220000123456 - INR  [x=300] Account Name :  [x=404] MURUGAN TEXTILES
+[x=37] Opening Balance :  [x=207] 4,512.00 01-May-2026
+[x=37] Closing Balance :  [x=207] 12,345.67 31-Oct-2026
+[x=37] Date  [x=116] Value Date  [x=195] Transaction Details  [x=385] Debit  [x=445] Credit  [x=495] Running Balance
+[x=37] 02-May-2026  [x=116] 02-May-2026  [x=195] NEFT MURUGAN  [x=430] 10,000.00  [x=519] 14,512.00"""
+    hidden = hide_private(page)
+    assert ("Date  [x=116] Value Date  [x=195] Transaction Details  [x=385] Debit  [x=445] Credit  "
+            "[x=495] Running Balance") in hidden
+    assert "Opening Balance :  [x=207] 9,999.99 01-May-2026" in hidden
+    assert "MURUGAN" not in hidden and "TEXTILES" not in hidden
+
+
+def test_a_heading_row_with_words_we_have_never_seen_reaches_claude_whole():
+    page = """[x=40] SURESH METALS
+[x=40] Tran Dt  [x=120] Narrative  [x=300] Paid Out  [x=380] Paid In  [x=460] Running Total
+[x=40] 01/02/2026  [x=120] NEFT SURESH  [x=300] 1,000.00  [x=460] 9,000.00"""
+    hidden = hide_private(page)
+    assert "Tran Dt  [x=120] Narrative  [x=300] Paid Out  [x=380] Paid In  [x=460] Running Total" in hidden
+    assert "SURESH" not in hidden
 
 
 def test_claude_is_sent_only_the_hidden_page_and_never_asked_for_the_account_number():

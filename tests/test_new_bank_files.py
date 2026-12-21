@@ -47,11 +47,23 @@ def files(tmp_path_factory) -> dict[str, Path]:
         "no_name_label": make_pdf(d / "nolabel.pdf", statement_html(usual, karnataka, "RAMESH TRADERS")),
         "odd": make_pdf(d / "odd.pdf", statement_html(odd, "Odd Co-op Bank, IFSC ODDB0000123",
                                                       "Customer Name: RAMESH TRADERS")),
+        "odd_known_ifsc": make_pdf(d / "odd_karb.pdf", statement_html(odd, karnataka, "Customer Name: RAMESH TRADERS")),
     }
 
 
-ODD_ANSWER = answer(bank_name="Odd Co-op Bank", holder="RAMESH TRADERS", account_no="123456789012",
-                    period_from="01/02/2026", period_to="28/02/2026")
+ODD_ANSWER = answer(bank_name="Odd Co-op Bank", period_from="01/02/2026", period_to="28/02/2026")
+
+
+def pointer_to(path: Path, name: str) -> dict:
+    """Where the name is on page 1, as Claude would point at it: its line and cell."""
+    import re
+
+    from analyser.new_layout import first_page_text
+    for n, line in enumerate(first_page_text(path).splitlines(), 1):
+        for x, text in re.findall(r"\[x=(\d+)\] ([^\[]*)", line):
+            if name in text:
+                return {"holder_line": n, "holder_cells": [int(x)]}
+    raise AssertionError(f"{name} not on page 1")
 
 
 def test_a_new_bank_with_usual_headings_reads_free(files):
@@ -64,13 +76,14 @@ def test_a_new_bank_with_usual_headings_reads_free(files):
 
 
 def test_a_free_reading_without_a_name_asks_claude_for_the_name_only(files):
-    claude = FakeClaude(answer(bank_name="Karnataka Bank", holder="RAMESH TRADERS",
+    claude = FakeClaude(answer(bank_name="Karnataka Bank", **pointer_to(files["no_name_label"], "RAMESH TRADERS"),
                                columns=[{"heading": h, "field": f} for h, f in
                                         [("Date", "date"), ("Particulars", "description"), ("Withdrawals", "debit"),
                                          ("Deposits", "credit"), ("Balance", "balance")]]))
     out = service.read_file(files["no_name_label"], layout_reader=LayoutReader(claude))
     assert out.status == service.OK and out.loaded.new_layout.startswith("pool:")
     assert out.loaded.statement.account_holder == "RAMESH TRADERS" and len(claude.requests) == 1
+    assert "RAMESH" not in claude.requests[0]["messages"][0]["content"]  # Claude pointed; it never saw the name
 
 
 def test_new_headings_are_named_by_claude_and_read_by_us(files):
@@ -81,6 +94,14 @@ def test_new_headings_are_named_by_claude_and_read_by_us(files):
     assert (st.account_holder, st.account_no, st.bank) == ("RAMESH TRADERS", "123456789012", "Odd Co-op Bank")
     assert len(st.transactions) == 5 and out.loaded.check.ok
     assert "[x=" in claude.requests[0]["messages"][0]["content"]  # page 1 as text, never the PDF
+
+
+def test_the_ifsc_code_names_the_bank_when_claude_names_another(files):
+    # seen live: Claude called a Kotak statement (IFSC KKBK...) "Karnataka Bank"
+    wrong = answer(bank_name="Kotak Mahindra Bank", columns=ODD_ANSWER["columns"])
+    out = service.read_file(files["odd_known_ifsc"], layout_reader=LayoutReader(FakeClaude(wrong)))
+    assert out.status == service.OK and out.loaded.new_layout == "claude"
+    assert out.loaded.statement.bank == "Karnataka Bank"
 
 
 def test_without_claude_new_headings_are_refused_as_today(files):

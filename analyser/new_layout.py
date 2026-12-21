@@ -122,7 +122,7 @@ def load_new_layout(path: str | Path, password: str | None = None, hint: LayoutH
         known = detect_bank(pdf).bank
         header = header_text(pdf.pages[0].extract_text() or "")
         bank = bank_label(header, known)
-        if hint is not None and known == UNKNOWN:
+        if hint is not None and bank == "New bank":  # the IFSC code beats Claude's guess (it once said Karnataka for KKBK)
             bank = hint.bank_name
         keys = list(dict.fromkeys((opt.y_tolerance, opt.use_text_flow) for _, opt in tries))
         layouts = page_layouts(path, password, pages, keys)

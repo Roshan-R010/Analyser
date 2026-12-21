@@ -122,6 +122,36 @@ def _link(row: tuple) -> Link:
     return Link(*rest, plan=plan or "")
 
 
+
+@dataclass
+class Stats:
+    """The owner's /stats: reports, people, payments (rupees), plans and Claude readings."""
+    reports_today: int
+    reports_yesterday: int
+    reports_7d: int
+    reports_30d: int
+    reports_all: int
+    people_today: int
+    people_7d: int
+    paid_today: int
+    paid_today_inr: int
+    paid_7d: int
+    paid_7d_inr: int
+    paid_30d: int
+    paid_30d_inr: int
+    paid_all: int
+    paid_all_inr: int
+    paid_30d_by_plan: dict[str, int]
+    new_customers_30d: int
+    active: dict[str, int]
+    ending_soon: int
+    ended_7d: int
+    waiting_links: int
+    refunds_needed: int
+    ai_today: int
+    ai_7d: int
+    top_7d: list[tuple[int, int]]
+
 class Accounts:
     def __init__(self, path: str | Path, plans: tuple[Plan, ...] = PLANS):
         self.plans = plans
@@ -185,6 +215,14 @@ class Accounts:
             acc = self._access(c, tg_id, now)
             return self._start(c, tg_id, plan or acc.plan or DEFAULT_PLAN, days, now, acc, from_end=True)
 
+    def end(self, tg_id: int, now: int) -> bool:
+        """/revoke (after a refund): the plan ends now. False when there was no running plan to end."""
+        with self._write() as c:
+            if not self._access(c, tg_id, now).active:
+                return False
+            c.execute("update users set paid_until = ? where tg_id = ?", (now - 1, tg_id))  # active up to its end second
+            return True
+
     def _start(self, c: sqlite3.Connection, tg_id: int, plan_id: str, days: int, now: int, acc: Access,
                from_end: bool) -> int:
         """A new plan period from now: the plan's reports plus the unused ones, until `from_end` (after the
@@ -216,6 +254,51 @@ class Accounts:
     def ai_reads(self, tg_id: int, now: int) -> int:
         """Claude readings in the last 24 hours."""
         return self._read("select count(*) from ai_reads where tg_id = ? and at > ?", (tg_id, now - DAY))[0][0]
+
+    # ------------------------------------------------------------ owner's numbers
+
+    def stats(self, now: int, today_start: int) -> Stats:
+        """Counts for /stats. `today_start` is midnight today (India time); weeks and months are the
+        last 7 and 30 days."""
+        week, month, yesterday = now - 7 * DAY, now - 30 * DAY, today_start - DAY
+        with closing(self._connect()) as c:
+            one = lambda sql, args=(): c.execute(sql, args).fetchone()[0]
+            reports = lambda since, until=now + 1: one(
+                "select count(*) from reports where at >= ? and at < ?", (since, until))
+            people = lambda since: one("select count(distinct tg_id) from reports where at >= ?", (since,))
+
+            def paid(since):
+                n, paise = c.execute("select count(*), coalesce(sum(amount), 0) from payment_links "
+                                     "where state = 'paid' and paid_at >= ?", (since,)).fetchone()
+                return n, paise // 100
+
+            active: dict[str, int] = {}
+            for plan, n in c.execute("select coalesce(plan, ?), count(*) from users where paid_until >= ? "
+                                     "group by 1", (DEFAULT_PLAN, now)):
+                active[plan] = n
+            (pt, pti), (p7, p7i), (p30, p30i), (pa, pai) = paid(today_start), paid(week), paid(month), paid(0)
+            return Stats(
+                reports_today=reports(today_start), reports_yesterday=reports(yesterday, today_start),
+                reports_7d=reports(week), reports_30d=reports(month), reports_all=reports(0),
+                people_today=people(today_start), people_7d=people(week),
+                paid_today=pt, paid_today_inr=pti, paid_7d=p7, paid_7d_inr=p7i,
+                paid_30d=p30, paid_30d_inr=p30i, paid_all=pa, paid_all_inr=pai,
+                paid_30d_by_plan=dict(c.execute(
+                    "select coalesce(nullif(plan, ''), ?), count(*) from payment_links "
+                    "where state = 'paid' and paid_at >= ? group by 1", (DEFAULT_PLAN, month)).fetchall()),
+                new_customers_30d=one("select count(*) from (select tg_id from payment_links where state = 'paid' "
+                                      "group by tg_id having min(paid_at) >= ?)", (month,)),
+                active=active,
+                ending_soon=one("select count(*) from users where paid_until >= ? and paid_until <= ?",
+                                (now, now + 3 * DAY)),
+                ended_7d=one("select count(*) from users where paid_until < ? and paid_until >= ?", (now, week)),
+                waiting_links=one("select count(*) from payment_links where state = 'open' and expire_by > ?",
+                                  (now,)),
+                refunds_needed=one("select count(*) from payment_links where state = 'refused'"),
+                ai_today=one("select count(*) from ai_reads where at >= ?", (today_start,)),
+                ai_7d=one("select count(*) from ai_reads where at >= ?", (week,)),
+                top_7d=c.execute("select tg_id, count(*) from reports where at >= ? group by tg_id "
+                                 "order by 2 desc, 1 limit 3", (week,)).fetchall())
 
     # ------------------------------------------------------------ payment links
 
