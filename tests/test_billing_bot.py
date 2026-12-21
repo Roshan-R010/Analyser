@@ -134,7 +134,8 @@ def test_ive_paid_after_paying_unlocks_for_thirty_days(tmp_path):
     c.tap("pay:essential")
     c.rp.pay("plink_1")
     c.tap("check")
-    assert "✓" in c.said[-1] and "Payment received" in c.said[-1]
+    assert "✓" in c.said[-2] and "Payment received" in c.said[-2]
+    assert "?start=join_" in c.said[-1], "then the team invite link"
     assert c.accounts.access(ME, T0).paid_until == T0 + 30 * DAY
     c.run(tgbot.on_text, text="hi")
     assert c.said[-1] == tgbot.HELP, "a paid person can use the bot"
@@ -155,7 +156,8 @@ def test_background_check_unlocks_and_tells_the_person_once(tmp_path):
     asyncio.run(tgbot.check_payments(c.app))
     asyncio.run(tgbot.check_payments(c.app))
     assert c.accounts.access(ME, T0).paid_until == T0 + 30 * DAY
-    assert len(c.pushed) == 1 and c.pushed[0][0] == ME and "Payment received" in c.pushed[0][1]
+    assert len(c.pushed) == 2 and c.pushed[0][0] == ME and "Payment received" in c.pushed[0][1]
+    assert c.pushed[1][0] == ME and "?start=join_" in c.pushed[1][1], "then the team invite link"
     c.tap("check")
     assert "active until" in c.said[-1], "tapping after the background check just shows the plan"
 
@@ -169,7 +171,7 @@ def test_someone_elses_payment_never_unlocks_me(tmp_path):
     assert not payer.accounts.access(99, T0).active and "not received yet" in other.said[-1].lower()
     asyncio.run(tgbot.check_payments(payer.app))
     assert payer.accounts.access(ME, T0).active and not payer.accounts.access(99, T0).active
-    assert [p[0] for p in payer.pushed] == [ME], "only the payer is told"
+    assert {p[0] for p in payer.pushed} == {ME}, "only the payer is told"
 
 
 def test_expired_links_are_closed_by_the_background_check(tmp_path):
@@ -359,7 +361,7 @@ def test_paying_for_starter_gives_starter_and_its_cap(tmp_path):
     assert c.rp.links["plink_1"].amount == 89900 and "₹899" in c.said[-1] and "Starter" in c.said[-1]
     c.rp.pay("plink_1")
     c.tap("check")
-    assert "Starter" in c.said[-1]
+    assert "Starter" in c.said[-2]
     c.run(tgbot.plan_cmd)
     assert "Starter" in c.said[-1] and "0 of 20" in c.said[-1]
 
@@ -521,6 +523,7 @@ def test_grant_paid_sends_the_same_message_as_a_payment(tmp_path):
     assert c.accounts.access(55, T0).plan == "volume" and c.accounts.access(55, T0).paid_until == T0 + 10 * DAY
     who, text, _ = c.pushed[0]
     assert who == 55 and text == tgbot.paid_text(T0 + 10 * DAY, plan_of("volume"))
+    assert c.pushed[1][0] == 55 and "?start=join_" in c.pushed[1][1], "like a payment, the invite link follows"
     assert "given" not in text
 
 

@@ -25,7 +25,7 @@ def test_welcome_puts_the_menu_under_the_chat(tmp_path):
     c.run(tgbot.start)
     m = c.markups[-1]
     assert isinstance(m, ReplyKeyboardMarkup)
-    assert menu_texts(m) == [tgbot.MENU_REPORT, tgbot.MENU_CLEAR, tgbot.MENU_PLAN, tgbot.MENU_HELP]
+    assert menu_texts(m) == [tgbot.MENU_REPORT, tgbot.MENU_CLEAR, tgbot.MENU_PLAN, tgbot.MENU_TEAM, tgbot.MENU_HELP]
 
 
 def test_menu_make_report_works_like_the_command(tmp_path):

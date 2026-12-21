@@ -33,7 +33,7 @@ def chats(tmp_path, *people):
 
 
 def invite_code(buyer):
-    buyer.run(tgbot.team_cmd)
+    buyer.tap("team:link")
     text = buyer.said[-1]
     assert "?start=join_" in text, text
     return text.split("?start=join_")[1].split()[0]
@@ -49,12 +49,67 @@ def labels(c, i=-1):
     return [b.text for b in c.buttons(i)]
 
 
-def test_team_shows_the_link_and_who_is_in(tmp_path):
+def test_the_team_button_offers_my_team_and_the_invite_link(tmp_path):
     buyer, = chats(tmp_path)
+    assert tgbot.MENU_TEAM == "👥 Team" and any(tgbot.MENU_TEAM in row for row in tgbot.MENU.keyboard
+                                                for row in [[b.text for b in row]])
+    buyer.run(tgbot.on_menu, text=tgbot.MENU_TEAM)
+    assert "1 of 4 people" in buyer.said[-1] and "?start=join_" not in buyer.said[-1]
+    assert labels(buyer) == ["👥 My team", "🔗 Invite link"], "Add a person only once the team is full"
+    buyer.tap("team:link")
+    assert "t.me/" in buyer.said[-1] and "?start=join_" in buyer.said[-1]
+    assert labels(buyer) == ["🔗 New link"]
+
+
+def test_my_team_lists_who_is_in_with_remove_buttons(tmp_path):
+    buyer, staff = chats(tmp_path, MEMBER)
+    join(staff, invite_code(buyer))
+    buyer.tap("team:list")
+    assert "2 of 4 people" in buyer.said[-1] and "Staff1: 0 reports" in buyer.said[-1]
+    assert labels(buyer) == ["Remove Staff1"]
+
+
+def test_add_a_person_shows_once_the_team_is_full(tmp_path):
+    buyer, *staff = chats(tmp_path, 201, 202, 203)
+    code = invite_code(buyer)
+    for c in staff:
+        join(c, code)
     buyer.run(tgbot.team_cmd)
-    text = buyer.said[-1]
-    assert "1 of 4 people" in text and "t.me/" in text and "?start=join_" in text
-    assert "🔗 New link" in labels(buyer) and "➕ Add a person, ₹200" in labels(buyer)
+    assert "4 of 4 people" in buyer.said[-1]
+    assert labels(buyer) == ["👥 My team", "🔗 Invite link", "➕ Add a person, ₹200"]
+
+
+def test_the_buyer_gets_the_invite_link_with_the_payment(tmp_path):
+    c = PayChat(tmp_path, user_id=BUYER)
+    c.user.first_name = "Ravi"
+    c.tap("pay:essential")
+    link = c.accounts.links_of(BUYER)[-1]
+    assert c.rp.links[link.id].amount == 1999_00 == link.amount
+    c.rp.pay(link.id)
+    c.tap("check")
+    assert "Payment received" in c.said[-2] and "?start=join_" in c.said[-1] and "👥 Team" in c.said[-1]
+
+
+def test_a_payment_found_in_the_background_also_carries_the_link(tmp_path):
+    import asyncio
+    c = PayChat(tmp_path, user_id=BUYER)
+    c.tap("pay:starter")
+    link = c.accounts.links_of(BUYER)[-1]
+    c.rp.pay(link.id)
+    asyncio.run(tgbot.check_payments(c.app))
+    assert [p[0] for p in c.pushed[-2:]] == [BUYER, BUYER]
+    assert "Payment received" in c.pushed[-2][1] and "?start=join_" in c.pushed[-1][1]
+
+
+def test_a_member_who_renews_gets_no_invite_link(tmp_path, clock):
+    buyer, staff = chats(tmp_path, MEMBER)
+    join(staff, invite_code(buyer))
+    clock["now"] = T0 + 31 * DAY
+    staff.tap("pay:starter")
+    link = buyer.accounts.links_of(MEMBER)[-1]
+    buyer.rp.pay(link.id)
+    staff.tap("check")
+    assert "Payment received" in staff.said[-1] and "?start=join_" not in staff.said[-1]
 
 
 def test_joining_through_the_link(tmp_path):
@@ -110,7 +165,7 @@ def test_a_new_link_stops_the_old_one(tmp_path):
     buyer, staff = chats(tmp_path, MEMBER)
     old = invite_code(buyer)
     buyer.tap("team:new")
-    assert "old one no longer works" in buyer.said[-1]
+    assert "old one no longer works" in buyer.said[-1] and old not in buyer.said[-1]
     join(staff, old)
     assert "doesn't work any more" in staff.said[-1]
 
@@ -247,6 +302,20 @@ def test_the_claude_ceiling_is_30_a_day_per_team(tmp_path):
     assert tgbot._layout_reader_for(BUYER, buyer.context) is None
 
 
+def test_stats_are_grouped_and_detailed(tmp_path):
+    buyer, staff = chats(tmp_path, MEMBER)
+    join(staff, invite_code(buyer))
+    buyer.tap("team:person")
+    buyer.rp.pay(buyer.accounts.links_of(BUYER)[-1].id)
+    buyer.tap("check")
+    buyer.accounts.record_ai_read(MEMBER, T0)
+    text = tgbot.stats_text(buyer.accounts.stats(T0 + 60, T0 - 3600), tgbot.PLANS, T0 + 60)
+    for part in ("💰 Money", "👤 Customers", "📄 Reports", "👥 Teams", "🤖 Claude",
+                 "Today: ₹200 · 1 payment", "Extra people 1 (₹200)", "People who can use the bot: 2",
+                 "1 team · 1 member besides the buyers · 1 extra person paid for", "Cost in 30 days: about ₹0"):
+        assert part in text, part
+
+
 def test_stats_and_plan_mention_teams(tmp_path):
     buyer, staff = chats(tmp_path, MEMBER)
     buyer.run(tgbot.plan_cmd)
@@ -255,4 +324,32 @@ def test_stats_and_plan_mention_teams(tmp_path):
     buyer.run(tgbot.plan_cmd)
     assert "Team: 2 of 4 people" in buyer.said[-1]
     text = tgbot.stats_text(buyer.accounts.stats(T0, T0 - 3600), tgbot.PLANS)
-    assert "Teams: 1 (1 members)" in text
+    assert "1 team · 1 member besides the buyers" in text
+
+
+def test_paying_for_a_person_leaves_an_open_plan_link_alone(tmp_path, clock):
+    buyer, = chats(tmp_path)
+    clock["now"] = T0 + 28 * DAY  # renew window: plan links may be opened
+    buyer.tap("pay:essential")
+    buyer.tap("team:person")
+    plan_link, person_link = buyer.accounts.links_of(BUYER)
+    assert (plan_link.plan, person_link.plan) == ("essential", "person")
+    buyer.rp.pay(person_link.id)
+    buyer.tap("check")
+    assert buyer.rp.links[plan_link.id].status == "created", "the renewal can still be paid"
+    assert [l.id for l in buyer.accounts.links_of(BUYER)] == [plan_link.id]
+
+
+def test_two_links_in_the_same_second_get_different_references(tmp_path, clock):
+    buyer, = chats(tmp_path)
+    clock["now"] = T0 + 28 * DAY
+    refs = []
+    create = buyer.rp.create_link
+
+    async def spy(**k):
+        refs.append(k["reference_id"])
+        return await create(**k)
+    buyer.rp.create_link = spy
+    buyer.tap("pay:essential")
+    buyer.tap("team:person")
+    assert len(refs) == 2 and len(set(refs)) == 2 and all(len(r) <= 40 for r in refs)

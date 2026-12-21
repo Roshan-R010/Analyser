@@ -84,7 +84,8 @@ AI_DAILY_CAP = 30  # hidden safety ceiling on Claude readings per team (or buyer
 BUSY = asyncio.Semaphore(1)  # reading and printing are heavy: one at a time, everyone else waits their turn
 
 MENU_REPORT, MENU_CLEAR, MENU_PLAN, MENU_HELP = "📄 Make report", "🔄 Start over", "💳 My plan", "❓ Help"
-MENU = ReplyKeyboardMarkup([[MENU_REPORT, MENU_CLEAR], [MENU_PLAN, MENU_HELP]], resize_keyboard=True,
+MENU_TEAM = "👥 Team"
+MENU = ReplyKeyboardMarkup([[MENU_REPORT, MENU_CLEAR], [MENU_PLAN, MENU_TEAM, MENU_HELP]], resize_keyboard=True,
                            is_persistent=True)  # the buttons that stay under the chat
 AFTER_STATEMENT = InlineKeyboardMarkup([[InlineKeyboardButton(MENU_REPORT, callback_data="report"),
                                          InlineKeyboardButton("➕ Add another", callback_data="more")]])
@@ -326,7 +327,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def on_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """A tap on the menu under the chat. Registered before the text handler, so a tap is never taken
     for a statement password."""
-    action = {MENU_REPORT: report, MENU_CLEAR: clear, MENU_PLAN: plan_cmd, MENU_HELP: start}.get(update.message.text)
+    action = {MENU_REPORT: report, MENU_CLEAR: clear, MENU_PLAN: plan_cmd, MENU_HELP: start,
+              MENU_TEAM: team_cmd}.get(update.message.text)
     if action:
         await action(update, context)
 
@@ -448,7 +450,7 @@ async def open_payment(update: Update, context: ContextTypes.DEFAULT_TYPE, *, ho
         expire_by = t + LINK_LIFETIME
         try:
             made = await razorpay.create_link(amount_paise=amount_paise, description=description,
-                                              reference_id=f"ss-{user_id}-{t}", expire_by=expire_by,
+                                              reference_id=f"ss-{user_id}-{t}-{plan_id}", expire_by=expire_by,
                                               notes={"tg_id": str(holder)})
         except RazorpayError as e:
             log.warning("payment link for %s failed: %s", user_id, e)
@@ -496,6 +498,8 @@ async def _settle(app, link) -> int | None:
         return None
     log.info("payment %s credited to %s", link.id, link.tg_id)
     for other in data["accounts"].links_of(link.tg_id):
+        if (other.plan == PERSON) != (link.plan == PERSON):
+            continue  # a plan payment leaves an open extra-person link alone, and the other way round
         try:
             await data["razorpay"].cancel_link(other.id)
             data["accounts"].close_link(other.id, "cancelled")
@@ -509,6 +513,16 @@ def paid_text(until: int, plan: Plan) -> str:
             "Send your statement PDFs to start.")
 
 
+def invite_text(bot, accounts: Accounts | None, buyer_id: int) -> str:
+    """The message with the buyer's invite link, sent after every plan they pay for ("" when they have none)."""
+    from analyser.frontends.team_bot import invite_link
+    code = accounts.team_code(buyer_id, "") if accounts else None
+    if not code:
+        return ""
+    return (f"👥 Up to {TEAM_INCLUDED} people share your plan. Send this link to your staff:\n"
+            f"{invite_link(bot, code)}\nAny time: tap {MENU_TEAM}.")
+
+
 def credit_text(credit, data) -> str:
     """What the payer is told when their payment arrived."""
     if credit.plan == PERSON:
@@ -516,10 +530,18 @@ def credit_text(credit, data) -> str:
     return paid_text(credit.until, plan_of(credit.plan, _plans(data)))
 
 
+def gets_invite(link, credit) -> bool:
+    """The buyer paid for a plan themselves: the invite link follows the payment message."""
+    return credit.plan != PERSON and link.payer == link.tg_id
+
+
 async def _tell_paid(app, link, credit, payer_told: bool = False) -> None:
-    """The payer gets the payment message (unless already told); a team's buyer is told when a member paid."""
+    """The payer gets the payment message (unless already told) and, for their own plan, the invite link;
+    a team's buyer is told when a member paid."""
     if not payer_told:
         await _push(app.bot, link.payer, credit_text(credit, app.bot_data), MENU)
+        if gets_invite(link, credit) and (invite := invite_text(app.bot, app.bot_data.get("accounts"), link.tg_id)):
+            await _push(app.bot, link.payer, invite)
     if link.payer != link.tg_id:
         await _push(app.bot, link.tg_id, f"A team member renewed your team's plan, until {date_text(credit.until)}.")
 
@@ -536,10 +558,13 @@ async def _check(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         credit = await _settle(context.application, link)
         if credit:
             mine = link.payer == user_id
-            credited = credit if mine else credited
+            credited = (credit, link) if mine else credited
             await _tell_paid(context.application, link, credit, payer_told=mine)  # mine: the reply below
     if credited:
-        await reply(credit_text(credited, data), reply_markup=MENU)
+        credit, link = credited
+        await reply(credit_text(credit, data), reply_markup=MENU)
+        if gets_invite(link, credit) and (invite := invite_text(context.bot, data["accounts"], link.tg_id)):
+            await reply(invite)
         return
     acc = data["accounts"].access(user_id, now())
     if acc.active:
@@ -625,41 +650,58 @@ async def grant(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"✓ You've been given {days} days of StatementSense, until {date_text(until)}.\n"
             "Send your statement PDFs to start.")
     await _push(context.bot, who, text, MENU)
+    if paid and (invite := invite_text(context.bot, accounts, who)):
+        await _push(context.bot, who, invite)
     await update.message.reply_text(f"Done: {who} now has access until {date_text(until)}.")
 
 
-def stats_text(s, plans: tuple[Plan, ...]) -> str:
-    """The /stats message: plain lines, rupees with Indian commas."""
-    name = {p.id: p.name for p in plans}
+CLAUDE_INR_EACH = 0.10  # about what one Claude reading costs on Haiku (CLAUDE.md)
+
+
+def stats_text(s, plans: tuple[Plan, ...], at: int | None = None) -> str:
+    """The /stats message for the owner: money first, then customers, reports, teams and Claude."""
+    name = {p.id: p.name for p in plans} | {PERSON: "Extra people"}
     money = lambda n: f"₹{n:,}"
-    plan_list = lambda counts: ", ".join(f"{name.get(k, k)} {v}" for k, v in sorted(counts.items())) or "none"
-    top = ", ".join(f"{who} ({n})" for who, n in s.top_7d) or "none"
+    count = lambda n, one, many: f"{n} {one if n == 1 else many}"
+    by_plan = " · ".join(f"{name.get(k, k)} {n} ({money(r)})" for k, (n, r) in sorted(
+        s.money_30d_by_plan.items(), key=lambda kv: -kv[1][1])) or "none"
+    active = " · ".join(f"{name.get(k, k)} {v}" for k, v in sorted(s.active.items())) or "none"
+    top = " · ".join(f"{who} ({n})" for who, n in s.top_7d) or "none"
+    when = datetime.fromtimestamp(at or now(), IST).strftime("%d %b %Y, %I:%M %p").lstrip("0")
     lines = [
-        "📊 StatementSense",
+        f"📊 StatementSense · {when}",
         "",
-        "Reports",
-        f"  Today: {s.reports_today}   Yesterday: {s.reports_yesterday}",
-        f"  Last 7 days: {s.reports_7d}   Last 30 days: {s.reports_30d}   All time: {s.reports_all}",
-        f"  People today: {s.people_today}   People in 7 days: {s.people_7d}",
-        f"  Most reports in 7 days: {top}",
+        "💰 Money",
+        f"  Today: {money(s.paid_today_inr)} · {count(s.paid_today, 'payment', 'payments')}",
+        f"  7 days: {money(s.paid_7d_inr)} · {count(s.paid_7d, 'payment', 'payments')}",
+        f"  30 days: {money(s.paid_30d_inr)} · {count(s.paid_30d, 'payment', 'payments')}",
+        f"  All time: {money(s.paid_all_inr)} · {count(s.paid_all, 'payment', 'payments')}",
+        f"  30 days by plan: {by_plan}",
+        f"  Payment links not paid yet: {s.waiting_links}",
         "",
-        "Payments",
-        f"  Today: {s.paid_today} ({money(s.paid_today_inr)})",
-        f"  Last 7 days: {s.paid_7d} ({money(s.paid_7d_inr)})",
-        f"  Last 30 days: {s.paid_30d} ({money(s.paid_30d_inr)}): {plan_list(s.paid_30d_by_plan)}",
-        f"  All time: {s.paid_all} ({money(s.paid_all_inr)})",
-        f"  New customers in 30 days: {s.new_customers_30d}",
-        f"  Payment links waiting: {s.waiting_links}",
+        "👤 Customers",
+        f"  Plans running: {sum(s.active.values())} ({active})",
+        f"  People who can use the bot: {s.people_with_access} (teams included)",
+        f"  New in 30 days: {s.new_customers_30d} · Renewed in 30 days: {s.renewals_30d}",
+        f"  Ending in 3 days: {s.ending_soon} · Ended in the last 7 days: {s.ended_7d}",
         "",
-        "Plans",
-        f"  Active: {sum(s.active.values())} ({plan_list(s.active)})",
-        f"  Ending in 3 days: {s.ending_soon}   Ended in the last 7 days: {s.ended_7d}",
+        "📄 Reports",
+        f"  Today: {s.reports_today} · Yesterday: {s.reports_yesterday}",
+        f"  7 days: {s.reports_7d} · 30 days: {s.reports_30d} · All time: {s.reports_all}",
+        f"  People making reports: today {s.people_today} · 7 days {s.people_7d}",
+        f"  Most reports in 7 days (Telegram id): {top}",
         "",
-        f"Claude readings (new banks): today {s.ai_today}, last 7 days {s.ai_7d}",
-        f"Teams: {s.teams} ({s.team_members} members)",
+        "👥 Teams",
+        f"  {count(s.teams, 'team', 'teams')} · {count(s.team_members, 'member', 'members')} besides the buyers"
+        f" · {count(s.extra_people, 'extra person', 'extra people')} paid for",
+        "",
+        "🤖 Claude (new bank layouts)",
+        f"  Today: {s.ai_today} · 7 days: {s.ai_7d} · 30 days: {s.ai_30d}",
+        f"  Cost in 30 days: about ₹{s.ai_30d * CLAUDE_INR_EACH:,.0f}",
     ]
     if s.refunds_needed:
-        lines += ["", f"⚠ Refunds needed: {s.refunds_needed} (paid for a second plan; refund in Razorpay)"]
+        lines += ["", f"⚠ Refunds to do: {s.refunds_needed}. These payments were not added (a second plan, or an",
+                  "  extra person after the plan ended). Refund them in the Razorpay dashboard."]
     return "\n".join(lines)
 
 
@@ -677,7 +719,7 @@ async def stats(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     t = now()
     midnight = datetime.fromtimestamp(t, IST).replace(hour=0, minute=0, second=0, microsecond=0)
-    await update.message.reply_text(stats_text(accounts.stats(t, int(midnight.timestamp())), _plans(data)))
+    await update.message.reply_text(stats_text(accounts.stats(t, int(midnight.timestamp())), _plans(data), t))
 
 
 async def revoke(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1052,7 +1094,7 @@ def build_app(token: str, allowed_ids: set[int], accounts: Accounts | None = Non
     app.add_handler(CommandHandler("leave", leave_cmd))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.Document.ALL, on_document))
-    app.add_handler(MessageHandler(filters.Text([MENU_REPORT, MENU_CLEAR, MENU_PLAN, MENU_HELP]), on_menu))
+    app.add_handler(MessageHandler(filters.Text([MENU_REPORT, MENU_CLEAR, MENU_PLAN, MENU_HELP, MENU_TEAM]), on_menu))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))  # after the menu: passwords
     app.add_error_handler(on_error)
     return app

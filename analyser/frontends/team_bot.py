@@ -1,7 +1,7 @@
 """Teams in the Telegram bot: one plan shared by up to TEAM_INCLUDED people through an invite link.
 
-    /team             the buyer: who is in, the invite link, Remove, New link, Add a person (₹200)
-                      a member: whose team they are in
+    /team, 👥 Team    the buyer: My team (who is in, Remove), Invite link (and New link), and
+                      Add a person (₹200) once the team is full; a member: whose team they are in
     /start join_CODE  what the invite link opens: joins the team (see Accounts.join for who may)
     /leave            a member leaves their team
 
@@ -37,8 +37,8 @@ def _accounts(context) -> Accounts | None:
     return context.application.bot_data.get("accounts")
 
 
-def invite_link(context, code: str) -> str:
-    username = getattr(context.bot, "username", None) or "Statementsensebot"
+def invite_link(bot, code: str) -> str:
+    username = getattr(bot, "username", None) or "Statementsensebot"
     return f"https://t.me/{username}?start=join_{code}"
 
 
@@ -79,28 +79,37 @@ async def team_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await reply(f"Buy a plan first, then invite your team here (up to {TEAM_INCLUDED} people share one plan).",
                     reply_markup=buttons)
         return
-    await _show_team(update, context, code)
-
-
-async def _show_team(update: Update, context, code: str) -> None:
-    user_id = update.effective_user.id
-    accounts = _accounts(context)
     t = tgbot.now()
-    team = accounts.team_of(user_id, t)
-    acc = accounts.access(user_id, t)
-    lines = [f"👥 Your team: {team.size} of {team.capacity} people",
-             f"  You: {team.buyer_reports} reports"]
-    lines += [f"  {m.name}: {m.reports} reports" for m in team.members]
-    lines += ["", f"Reports this plan: {acc.reports_used} of {acc.allowance} used, shared by everyone.", "",
-              "Send this link to your staff (on WhatsApp, for example). They tap it and they're in:",
-              invite_link(context, code), "",
-              (f"Up to {TEAM_INCLUDED} people are included. Each extra person is ₹{PERSON_PRICE_INR} "
-               "until the plan's end date.")]
-    rows = [[InlineKeyboardButton(f"Remove {m.name}", callback_data=f"team:rm:{m.id}")] for m in team.members]
-    rows.append([InlineKeyboardButton("🔗 New link", callback_data="team:new")])
-    if context.application.bot_data.get("razorpay") and acc.active:
+    team, acc = accounts.team_of(user_id, t), accounts.access(user_id, t)
+    rows = [[InlineKeyboardButton("👥 My team", callback_data="team:list"),
+             InlineKeyboardButton("🔗 Invite link", callback_data="team:link")]]
+    if team.size >= team.capacity and acc.active and context.application.bot_data.get("razorpay"):
         rows.append([InlineKeyboardButton(ADD_PERSON, callback_data="team:person")])
-    await update.effective_message.reply_text("\n".join(lines), reply_markup=InlineKeyboardMarkup(rows))
+    await reply(f"👥 Your team: {team.size} of {team.capacity} people.\n"
+                f"Reports: {acc.reports_used} of {acc.allowance} used, shared by everyone.",
+                reply_markup=InlineKeyboardMarkup(rows))
+
+
+async def _show_members(update: Update, context) -> None:
+    """My team: who is in, their reports this plan, and a Remove button each."""
+    user_id = update.effective_user.id
+    team = _accounts(context).team_of(user_id, tgbot.now())
+    lines = [f"👥 {team.size} of {team.capacity} people", f"  You: {team.buyer_reports} reports"]
+    lines += [f"  {m.name}: {m.reports} reports" for m in team.members]
+    if not team.members:
+        lines.append("Nobody else yet: tap 🔗 Invite link and send it to your staff.")
+    rows = [[InlineKeyboardButton(f"Remove {m.name}", callback_data=f"team:rm:{m.id}")] for m in team.members]
+    await update.effective_message.reply_text("\n".join(lines),
+                                              reply_markup=InlineKeyboardMarkup(rows) if rows else None)
+
+
+async def _show_link(update: Update, context, code: str, new: bool = False) -> None:
+    head = "New link made. The old one no longer works." if new else \
+        "Send this link to your staff (on WhatsApp, for example). They tap it and they're in:"
+    await update.effective_message.reply_text(
+        f"{head}\n{invite_link(context.bot, code)}\n\nUp to {TEAM_INCLUDED} people are included. "
+        f"Each extra person is ₹{PERSON_PRICE_INR} until the plan's end date.",
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔗 New link", callback_data="team:new")]]))
 
 
 async def join_from_start(update: Update, context: ContextTypes.DEFAULT_TYPE, code: str) -> None:
@@ -159,13 +168,21 @@ async def leave_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def on_team_button(update: Update, context: ContextTypes.DEFAULT_TYPE, data: str) -> None:
-    """team:rm:<id> (Remove), team:new (New link), team:person (Add a person). The buyer's only."""
+    """team:list (My team), team:link (Invite link), team:rm:<id> (Remove), team:new (New link),
+    team:person (Add a person). The buyer's only."""
     accounts = _accounts(context)
     user_id = update.effective_user.id
     reply = update.effective_message.reply_text
     if accounts is None or accounts.holder_of(user_id) != user_id:
         return
-    if data.startswith("team:rm:") and data[8:].isdigit():
+    if data in ("team:list", "team:link") and accounts.team_code(user_id, _name(update)) is None:
+        text, buttons = tgbot.paywall(user_id, context)
+        await reply(text, reply_markup=buttons)
+    elif data == "team:list":
+        await _show_members(update, context)
+    elif data == "team:link":
+        await _show_link(update, context, accounts.team_code(user_id, _name(update)))
+    elif data.startswith("team:rm:") and data[8:].isdigit():
         member = int(data[8:])
         team = accounts.team_of(user_id, tgbot.now())
         name = next((m.name for m in team.members if m.id == member), "")
@@ -180,7 +197,7 @@ async def on_team_button(update: Update, context: ContextTypes.DEFAULT_TYPE, dat
     elif data == "team:new":
         code = accounts.team_code(user_id, _name(update), new=True)
         if code:
-            await reply(f"New link made. The old one no longer works.\n{invite_link(context, code)}")
+            await _show_link(update, context, code, new=True)
     elif data == "team:person":
         acc = accounts.access(user_id, tgbot.now())
         if not acc.active:

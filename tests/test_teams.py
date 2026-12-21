@@ -250,3 +250,15 @@ def test_an_open_link_is_reused_only_for_the_same_price(tmp_path):
     a.add_link("l1", BUYER, "u", 1999_00, 30, T0 + DAY, T0, "essential")
     assert a.open_link(BUYER, T0, plan="essential", amount=1999_00).id == "l1"
     assert a.open_link(BUYER, T0, plan="essential", amount=2199_00) is None
+
+
+def test_stats_money_by_plan_renewals_and_people(tmp_path):
+    a, code = team(tmp_path)  # BUYER has a granted plan (no payment)
+    a.join(code, A, "Asha", T0)
+    paid(a, "l1", C, "starter", T0 - 40 * DAY)  # C paid 40 days ago...
+    paid(a, "l2", C, "essential", T0 - DAY)  # ...and again: a renewal
+    paid(a, "p1", BUYER, "person", T0 - DAY, extra=1)
+    s = a.stats(T0, T0 - 3600)
+    assert s.money_30d_by_plan == {"essential": (1, 1999), "person": (1, 200)}
+    assert s.renewals_30d == 1 and s.extra_people == 1
+    assert s.people_with_access == 3, "BUYER, their member A, and C"

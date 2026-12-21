@@ -9,7 +9,7 @@ from __future__ import annotations
 import secrets
 import sqlite3
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 DAY = 86_400
@@ -261,6 +261,11 @@ class Stats:
     top_7d: list[tuple[int, int]]
     teams: int = 0
     team_members: int = 0
+    money_30d_by_plan: dict[str, tuple[int, int]] = field(default_factory=dict)  # plan id: (payments, rupees)
+    renewals_30d: int = 0  # payments in 30 days by people who had paid before
+    extra_people: int = 0  # extra team members paid for, still valid
+    people_with_access: int = 0  # buyers with a running plan plus their teams' members
+    ai_30d: int = 0
 
 class Accounts:
     def __init__(self, path: str | Path, plans: tuple[Plan, ...] = PLANS):
@@ -392,7 +397,8 @@ class Accounts:
             row = c.execute("select code from teams where buyer_id = ?", (buyer_id,)).fetchone()
             code = _new_code() if new or row is None else row[0]
             c.execute("insert into teams (buyer_id, code, buyer_name) values (?, ?, ?) on conflict (buyer_id) "
-                      "do update set code = excluded.code, buyer_name = excluded.buyer_name", (buyer_id, code, name))
+                      "do update set code = excluded.code, buyer_name = coalesce(nullif(excluded.buyer_name, ''), "
+                      "teams.buyer_name)", (buyer_id, code, name))
             return code
 
     def join(self, code: str, tg_id: int, name: str, now: int) -> Join:
@@ -517,7 +523,19 @@ class Accounts:
                 top_7d=c.execute("select tg_id, count(*) from reports where at >= ? group by tg_id "
                                  "order by 2 desc, 1 limit 3", (week,)).fetchall(),
                 teams=one("select count(distinct buyer_id) from team_members"),
-                team_members=one("select count(*) from team_members"))
+                team_members=one("select count(*) from team_members"),
+                money_30d_by_plan={plan: (n, paise // 100) for plan, n, paise in c.execute(
+                    "select coalesce(nullif(plan, ''), ?), count(*), coalesce(sum(amount), 0) from payment_links "
+                    "where state = 'paid' and paid_at >= ? group by 1", (DEFAULT_PLAN, month))},
+                renewals_30d=one("select count(*) from payment_links p where state = 'paid' and paid_at >= ? "
+                                 "and coalesce(plan, '') != ? and exists (select 1 from payment_links q "
+                                 "where q.tg_id = p.tg_id and q.state = 'paid' and q.paid_at < p.paid_at "
+                                 "and coalesce(q.plan, '') != ?)", (month, PERSON, PERSON)),
+                extra_people=one("select coalesce(sum(extra_people), 0) from teams where extra_until >= ?", (now,)),
+                people_with_access=one("select count(*) from users where paid_until >= ?", (now,)) + one(
+                    "select count(*) from team_members m join users u on u.tg_id = m.buyer_id "
+                    "where u.paid_until >= ?", (now,)),
+                ai_30d=one("select count(*) from ai_reads where at >= ?", (month,)))
 
     # ------------------------------------------------------------ payment links
 
