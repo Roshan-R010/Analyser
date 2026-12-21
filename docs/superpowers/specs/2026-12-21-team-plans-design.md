@@ -19,7 +19,10 @@ pays for is the report allowance, so the number of people should not cost more.
 - Every report by anyone on the team comes out of the buyer's plan allowance (20 / 60 / 120).
 - `/plan` for a member: "You're in a team (<buyer's name>)", the plan, reports left and the end date.
   While the plan runs there are no Pay buttons. A member can send `/leave`.
-- When the plan ends, everyone on the team sees the plan buttons, members too. Whoever pays renews the
+- The buyer keeps every plan button they have today: **Upgrade** at any time (it starts now, unused reports
+  carry over), renew in the last 3 days, and buy again once the reports are used up. An upgrade applies to
+  the whole team at once.
+- When the plan ends, or its reports are used up, everyone on the team sees the plan buttons, members too. Whoever pays renews the
   team's plan (the same as the buyer renewing): the team stays together and the payer is told
   "Paid: your team's plan runs until <date>." Renewal reminders before the end go to the buyer only.
 
