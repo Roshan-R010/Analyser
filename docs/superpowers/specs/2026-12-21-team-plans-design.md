@@ -6,17 +6,22 @@ Date: 2026-12-21. Status: waiting for the owner's approval.
 
 A plan belongs to one Telegram account today. A small finance office has several loan officers, each on their
 own phone with their own Telegram account. Asking them to buy one plan each puts them off. What a customer
-pays for is the report allowance, so the number of people should not cost more.
+pays for is the report allowance, so a small office should not pay more: every plan includes up to 4 people.
+A bigger office pays ₹200 for each extra person.
 
 ## What the customer sees
 
 - The person who buys the plan (the **buyer**) sends `/team` (or taps a "👥 Team" button on `/plan`).
   The bot replies with an invite link, `https://t.me/<bot>?start=join_<code>`, a list of members
-  (name, reports this period), a **Remove** button per member and a **New link** button.
+  (name, reports this period), a **Remove** button per member, a **New link** button and
+  **➕ Add a person, ₹200**.
 - The buyer forwards the link on WhatsApp. A staff member taps it, Telegram opens the bot, and they are on
   the team: "You're in a team now (<buyer's name>). Essential plan: 41 of 60 reports left, ends 20 Jan 2027."
 - The buyer gets a message each time someone joins: "<name> joined your team." with a **Remove** button.
 - Every report by anyone on the team comes out of the buyer's plan allowance (20 / 60 / 120).
+- A team holds 4 people, the buyer included, plus one more for each extra person bought. When it is full,
+  someone tapping the link sees "The team is full." and the buyer is told "<name> tried to join, but your
+  team is full." with the **➕ Add a person, ₹200** button.
 - `/plan` for a member: "You're in a team (<buyer's name>)", the plan, reports left and the end date.
   While the plan runs there are no Pay buttons. A member can send `/leave`.
 - The buyer keeps every plan button they have today: **Upgrade** at any time (it starts now, unused reports
@@ -28,7 +33,14 @@ pays for is the report allowance, so the number of people should not cost more.
 
 ## Rules
 
-- No member limit and no extra charge. The shared allowance is the only limit.
+- People: 4 included in every plan (the buyer and 3 more). Each extra person is ₹200, paid by the buyer
+  through Razorpay like a plan, and lasts until the plan's end date. The full ₹200 is charged whenever in
+  the period it is bought (no part-month prices). Extra people do not add reports.
+- Renewing: the price is the plan plus ₹200 for each person beyond 4 on the team at that moment
+  (Essential with 6 people: ₹1,999 + ₹400). Removing people before renewing lowers it; the renew button
+  shows the total. An upgrade mid-plan keeps the extra people already paid for.
+- A paid extra place stays until the end date even if that person leaves: the buyer can invite someone else.
+- The word in the bot is always "person", never "seat" or "device".
 - Claude readings: no daily limit a customer would notice. The 5-a-day limit per customer goes, for everyone
   (teams and single buyers): when Claude cannot help, the PDF reaches the developer anyway, so a limit only
   blocks customers. A hidden safety ceiling of 30 a day per team (or single buyer) stays, against runaway
@@ -74,7 +86,7 @@ pays for is the report allowance, so the number of people should not cost more.
 
 ## Not doing
 
-- Per-member pricing or member limits.
+- Part-month prices for extra people.
 - The buyer seeing members' statements or reports.
 - Several admins per team, or handing the team to another buyer.
 - Teams for owners.
