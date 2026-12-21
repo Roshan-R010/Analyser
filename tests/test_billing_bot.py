@@ -80,11 +80,11 @@ class PayChat(Chat):
         self.said.append(text)
         self.markups.append(k.get("reply_markup"))
 
-    def tap(self, data):
+    def tap(self, data, answer=None):
         msg = MagicMock()
         msg.reply_text = AsyncMock(side_effect=self._reply)
         msg.reply_document = AsyncMock(side_effect=self._document)
-        q = SimpleNamespace(data=data, answer=AsyncMock(), from_user=self.user, message=msg)
+        q = SimpleNamespace(data=data, answer=answer or AsyncMock(), from_user=self.user, message=msg)
         update = SimpleNamespace(callback_query=q, message=None, effective_message=msg,
                                  effective_user=self.user, effective_chat=SimpleNamespace(send_action=AsyncMock()))
         asyncio.run(tgbot.on_button(update, self.context))
@@ -570,3 +570,74 @@ def test_stats_are_for_the_admin_only(tmp_path):
     other_owner.app.bot_data["admin"] = OWNER
     other_owner.run(tgbot.stats)
     assert not other_owner.said, "another owner is not the admin: no answer"
+
+
+# ---------------------------------------------------------------- a report that never arrives is not counted
+
+def test_an_unreadable_statement_uses_no_report(tmp_path, monkeypatch):
+    monkeypatch.setattr(tgbot.service, "read_file",
+                        lambda path, password=None: service.FileOutcome(service.REJECTED, path.name, "not supported"))
+    c = PayChat(tmp_path)
+    c.accounts.extend(ME, 30, T0)
+    f = tmp_path / "s.pdf"
+    f.write_bytes(b"%PDF-1.4")
+    c.send_pdf(f)
+    c.run(tgbot.report)
+    assert not c.documents and c.accounts.reports_used(ME, T0) == 0
+
+
+def test_a_report_that_breaks_while_being_made_uses_no_report(tmp_path, monkeypatch):
+    fake_reading(monkeypatch, tmp_path)
+
+    def broken(loaded, out):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(tgbot.service, "make_report", broken)
+    c = PayChat(tmp_path)
+    c.accounts.extend(ME, 30, T0)
+    c.send_pdf(tmp_path / "s.pdf")
+    c.run(tgbot.report)
+    assert not c.documents and c.accounts.reports_used(ME, T0) == 0
+
+
+def test_a_report_whose_upload_fails_uses_no_report(tmp_path, monkeypatch):
+    f = fake_reading(monkeypatch, tmp_path)
+    c = PayChat(tmp_path)
+    c.accounts.extend(ME, 30, T0)
+    c.send_pdf(f)
+    c.send_failures = 99
+    c.run(tgbot.report)
+    assert not c.documents and c.accounts.reports_used(ME, T0) == 0
+
+
+def test_a_tap_answered_too_late_is_still_handled(tmp_path):
+    # The tap waited behind this person's long report; Telegram then refuses the late "got it"
+    from telegram.error import BadRequest
+    c = PayChat(tmp_path)
+    c.tap("pay", answer=AsyncMock(side_effect=BadRequest("Query is too old and response timeout expired")))
+    assert c.said and "Pick a plan" in c.said[-1]
+
+
+# ---------------------------------------------------------------- taps and messages while a report is being made
+
+def _making_report(c):
+    async def held():
+        lock = asyncio.Lock()
+        await lock.acquire()
+        return lock
+    c.context.application.bot_data.setdefault("turns", {})[ME] = asyncio.run(held())
+    c.context.user_data["making_report"] = True
+
+
+def test_a_tap_while_the_report_is_being_made_says_wait_and_does_nothing(tmp_path):
+    c = PayChat(tmp_path)
+    _making_report(c)
+    c.tap("pay")
+    assert len(c.said) == 1 and c.said[0] == tgbot.REPORT_BUSY
+    assert "Pick a plan" not in c.said[0]
+
+
+def test_a_message_while_the_report_is_being_made_says_wait(tmp_path):
+    c = PayChat(tmp_path)
+    _making_report(c)
+    c.run(tgbot.on_text, text="hi")
+    assert c.said == [tgbot.REPORT_BUSY]

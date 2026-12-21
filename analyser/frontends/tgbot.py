@@ -183,6 +183,21 @@ def end_session(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 # ---------------------------------------------------------------- one message at a time, per person
 
+REPORT_BUSY = "⏳ Your report is being made. Wait for it, then try again."
+
+
+async def _say_busy(update: Update) -> None:
+    """A tap or message sent while this person's report is being made: say so at once, and drop it."""
+    query = getattr(update, "callback_query", None)
+    if query:
+        try:
+            await query.answer()
+        except BadRequest:
+            pass
+    if update.effective_message:
+        await update.effective_message.reply_text(REPORT_BUSY)
+
+
 def in_turn(handler):
     """The bot answers several people at once, but one person's messages are handled in the order sent:
     two statements sent together must not share a session half-way through."""
@@ -191,6 +206,9 @@ def in_turn(handler):
         user = update.effective_user.id if update.effective_user else 0
         lock = locks.setdefault(user, asyncio.Lock())
         doc = update.message.document if update.message else None
+        if lock.locked() and not doc and context.user_data.get("making_report"):
+            await _say_busy(update)  # not held for minutes and then done out of the blue
+            return
         if lock.locked() and doc:  # a second file sent with the first: say so now, not after minutes of silence
             context.user_data.setdefault("announced", set()).add(id(doc))
             await update.message.reply_text(f"Queued {doc.file_name or 'your statement'}. I'll read it after the current one.")
@@ -384,7 +402,10 @@ async def _show_plan(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Pay, I've paid, and My plan: open to everyone, since people must be able to pay before they have access."""
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except BadRequest:  # the tap waited behind this person's long report: too old to answer, still worth doing
+        log.info("late button tap from %s", update.effective_user.id)
     if query.data == "pay":
         await update.effective_message.reply_text("Pick a plan. Each runs 30 days.",
                                                   reply_markup=plan_buttons(_plans(context.application.bot_data)))
@@ -782,6 +803,7 @@ async def report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_chat.send_action(ChatAction.UPLOAD_DOCUMENT)
     out = s.folder / "report.pdf"
     delivered = False
+    context.user_data["making_report"] = True
     try:
         async with BUSY:
             result = await _with_progress(update, "making the report",
@@ -798,6 +820,7 @@ async def report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.effective_message.reply_text(f"Something went wrong making the report. Nothing was saved.\nTap {MENU_CLEAR} and send the statements again.")
         delivered = True  # nothing to retry: start clean
     finally:
+        context.user_data.pop("making_report", None)
         if delivered:
             end_session(context)  # the statements are deleted as soon as the report is sent
 
