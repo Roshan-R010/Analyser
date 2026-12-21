@@ -93,9 +93,8 @@ HELP = (
     "StatementSense turns bank statements into a lending report.\n"
     f"Send the PDFs of one borrower (up to {MAX_FILES}), then tap {MENU_REPORT}.\n"
     "Locked PDF? I ask for the password once and delete your message.\n"
-    "New bank? Set up by AI (Anthropic), copy to our developer.\n"
-    f"Team? /team invites your staff: up to {TEAM_INCLUDED} people share one plan."
-)
+    "New bank? Set up by AI (Anthropic), copy to our developer."
+)  # /team is offered in /plan: the welcome stays within the short-message limit
 
 
 # ---------------------------------------------------------------- settings

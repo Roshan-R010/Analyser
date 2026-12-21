@@ -247,9 +247,12 @@ def test_the_claude_ceiling_is_30_a_day_per_team(tmp_path):
     assert tgbot._layout_reader_for(BUYER, buyer.context) is None
 
 
-def test_stats_and_help_mention_teams(tmp_path):
+def test_stats_and_plan_mention_teams(tmp_path):
     buyer, staff = chats(tmp_path, MEMBER)
+    buyer.run(tgbot.plan_cmd)
+    assert "/team: up to 4 people share this plan" in buyer.said[-1]
     join(staff, invite_code(buyer))
-    assert "/team" in tgbot.HELP
+    buyer.run(tgbot.plan_cmd)
+    assert "Team: 2 of 4 people" in buyer.said[-1]
     text = tgbot.stats_text(buyer.accounts.stats(T0, T0 - 3600), tgbot.PLANS)
     assert "Teams: 1 (1 members)" in text
