@@ -88,6 +88,14 @@ PLANS = (Plan("starter", "Starter", 899, 30, 20),
 DEFAULT_PLAN = "essential"  # for days given by /grant without a plan, and for people who paid before plans
 
 
+PERSON = "person"  # the plan id of a payment link for one extra team member
+
+
+def price_paise(plan: Plan | None, extra: int = 0) -> int:
+    """A plan (None: no plan, only people) plus `extra` people at PERSON_PRICE_INR each."""
+    return (plan.price_paise if plan else 0) + extra * PERSON_PRICE_INR * 100
+
+
 def plan_of(plan_id: str | None, plans: tuple[Plan, ...] = PLANS) -> Plan:
     """The plan with this id; the default plan (or the first) for an unknown or missing id."""
     by_id = {p.id: p for p in plans}
@@ -135,14 +143,20 @@ class Link:
     days: int
     expire_by: int
     plan: str = ""
+    extra: int = 0  # extra team members included in the price
+    requested_by: int | None = None  # who asked for it, when not tg_id (a team member paying for the team)
+
+    @property
+    def payer(self) -> int:
+        return self.requested_by or self.tg_id
 
 
-_LINK_COLUMNS = "id, tg_id, short_url, amount, days, expire_by, plan"
+_LINK_COLUMNS = "id, tg_id, short_url, amount, days, expire_by, plan, extra, requested_by"
 
 
 def _link(row: tuple) -> Link:
-    *rest, plan = row
-    return Link(*rest, plan=plan or "")
+    *rest, plan, extra, requested_by = row
+    return Link(*rest, plan=plan or "", extra=extra or 0, requested_by=requested_by)
 
 
 @dataclass(frozen=True)
@@ -189,10 +203,14 @@ def _size(c: sqlite3.Connection, buyer_id: int) -> int:
     return 1 + c.execute("select count(*) from team_members where buyer_id = ?", (buyer_id,)).fetchone()[0]
 
 
-def _capacity(c: sqlite3.Connection, buyer_id: int, now: int) -> int:
+def _paid_extra(c: sqlite3.Connection, buyer_id: int, now: int) -> int:
+    """Extra people paid for whose time has not run out."""
     row = c.execute("select extra_people, extra_until from teams where buyer_id = ?", (buyer_id,)).fetchone()
-    extra = row[0] if row and row[1] is not None and row[1] >= now else 0
-    return TEAM_INCLUDED + extra
+    return row[0] if row and row[1] is not None and row[1] >= now else 0
+
+
+def _capacity(c: sqlite3.Connection, buyer_id: int, now: int) -> int:
+    return TEAM_INCLUDED + _paid_extra(c, buyer_id, now)
 
 
 def _set_extra(c: sqlite3.Connection, buyer_id: int, people: int, until: int) -> None:
@@ -498,22 +516,28 @@ class Accounts:
     # ------------------------------------------------------------ payment links
 
     def add_link(self, link_id: str, tg_id: int, short_url: str, amount: int, days: int,
-                 expire_by: int, now: int, plan: str = "") -> None:
+                 expire_by: int, now: int, plan: str = "", extra: int = 0, requested_by: int | None = None) -> None:
+        """tg_id is whose plan it pays for (a team's buyer); requested_by the team member who asked, if not them."""
         with self._write() as c:
-            c.execute("insert into payment_links (id, tg_id, short_url, amount, days, expire_by, created_at, plan) "
-                      "values (?, ?, ?, ?, ?, ?, ?, ?)",
-                      (link_id, tg_id, short_url, amount, days, expire_by, now, plan or None))
+            c.execute("insert into payment_links (id, tg_id, short_url, amount, days, expire_by, created_at, plan, "
+                      "extra, requested_by) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                      (link_id, tg_id, short_url, amount, days, expire_by, now, plan or None, extra,
+                       requested_by if requested_by != tg_id else None))
 
-    def open_link(self, tg_id: int, now: int, min_left: int = 1800, plan: str | None = None) -> Link | None:
-        """This person's newest unpaid link (for this plan, when given), if it has time left to be paid."""
+    def open_link(self, tg_id: int, now: int, min_left: int = 1800, plan: str | None = None,
+                  amount: int | None = None) -> Link | None:
+        """The newest unpaid link for this plan holder (for this plan and price, when given), if it has time
+        left to be paid."""
         rows = self._read(f"select {_LINK_COLUMNS} from payment_links where tg_id = ? and state = 'open' "
-                          "and expire_by > ? and (? is null or plan = ?) order by created_at desc limit 1",
-                          (tg_id, now + min_left, plan, plan))
+                          "and expire_by > ? and (? is null or plan = ?) and (? is null or amount = ?) "
+                          "order by created_at desc limit 1", (tg_id, now + min_left, plan, plan, amount, amount))
         return _link(rows[0]) if rows else None
 
     def links_of(self, tg_id: int) -> list[Link]:
+        """Open links for this person's plan, or that they asked for."""
         rows = self._read(f"select {_LINK_COLUMNS} from payment_links "
-                          "where tg_id = ? and state = 'open' order by created_at", (tg_id,))
+                          "where (tg_id = ? or requested_by = ?) and state = 'open' order by created_at",
+                          (tg_id, tg_id))
         return [_link(r) for r in rows]
 
     def pending_links(self) -> list[Link]:
@@ -530,19 +554,34 @@ class Accounts:
         buyable; checked again here because two links can be paid at once). None when this link was
         already settled, or is unknown or closed: a payment is only ever counted once."""
         with self._write() as c:
-            row = c.execute("select tg_id, days, plan from payment_links where id = ? and state = 'open'",
+            row = c.execute("select tg_id, days, plan, extra from payment_links where id = ? and state = 'open'",
                             (link_id,)).fetchone()
             if row is None:
                 return None
-            tg_id, days, plan_id = row
-            plan = plan_of(plan_id, self.plans)
+            tg_id, days, plan_id, extra = row
             acc = self._access(c, tg_id, now)
-            if plan not in buyable(acc, now, self.plans):
+
+            def refuse(plan_name: str) -> Credit:
                 c.execute("update payment_links set state = 'refused', paid_at = ? where id = ?", (now, link_id))
-                return Credit(tg_id, plan.id, None, refused=True)
+                return Credit(tg_id, plan_name, None, refused=True)
+            if plan_id == PERSON:  # one more team member, until the plan's end date
+                if not acc.active:
+                    return refuse(PERSON)
+                c.execute("update payment_links set state = 'paid', paid_at = ? where id = ?", (now, link_id))
+                _set_extra(c, tg_id, _paid_extra(c, tg_id, now) + (extra or 1), acc.paid_until)
+                return Credit(tg_id, PERSON, acc.paid_until)
+            plan = plan_of(plan_id, self.plans)
+            if plan not in buyable(acc, now, self.plans):
+                return refuse(plan.id)
             c.execute("update payment_links set state = 'paid', paid_at = ? where id = ?", (now, link_id))
             renewal = acc.active and acc.paid_until - now <= RENEW_WINDOW_DAYS * DAY
-            return Credit(tg_id, plan.id, self._start(c, tg_id, plan.id, days, now, acc, from_end=renewal))
+            upgrade = acc.active and acc.reports_left > 0 and not renewal
+            kept = _paid_extra(c, tg_id, now)
+            until = self._start(c, tg_id, plan.id, days, now, acc, from_end=renewal)
+            people = kept if upgrade else (extra or 0)  # an upgrade keeps the extras; a renewal pays for them
+            if people or kept:
+                _set_extra(c, tg_id, people, until)
+            return Credit(tg_id, plan.id, until)
 
     def refused_links(self) -> list[tuple[str, int, int]]:
         """(link id, tg_id, amount in paise) of payments that were not added and must be refunded."""

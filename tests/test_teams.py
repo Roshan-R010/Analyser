@@ -165,3 +165,88 @@ def test_an_old_database_gains_the_team_columns(tmp_path):
     a = Accounts(db)
     a.extend(5, 30, 0)
     assert a.access(5, 2).reports_used == 1, "old rows count for the person who made them"
+
+
+# ---------------------------------------------------------------- paying for a team
+
+def paid(a, link_id, tg_id, plan, now, extra=0, requested_by=None, days=30):
+    from analyser.accounts import plan_of, price_paise
+    amount = price_paise(plan_of(plan) if plan != "person" else None, extra)
+    a.add_link(link_id, tg_id, "https://rzp.io/x", amount, days, now + DAY, now, plan, extra=extra,
+               requested_by=requested_by)
+    return a.settle_link(link_id, now)
+
+
+def test_prices():
+    from analyser.accounts import plan_of, price_paise
+    assert price_paise(plan_of("essential"), 0) == 1999_00
+    assert price_paise(plan_of("essential"), 2) == (1999 + 400) * 100
+    assert price_paise(None, 1) == 200_00, "one extra person on its own"
+
+
+def test_renewing_with_extra_people_keeps_their_places_until_the_new_end(tmp_path):
+    a, code = team(tmp_path)
+    a.set_extra_people(BUYER, 2, T0 + 30 * DAY)
+    for p in (A, B, C, D, 205):
+        a.join(code, p, "x", T0)
+    t = T0 + 28 * DAY  # in the renew window
+    credit = paid(a, "l1", BUYER, "essential", t, extra=2)
+    assert credit.until == T0 + 60 * DAY
+    assert a.team_of(BUYER, T0 + 59 * DAY).capacity == 6
+
+
+def test_renewing_without_paying_for_extras_ends_them(tmp_path):
+    a, _ = team(tmp_path)
+    a.set_extra_people(BUYER, 1, T0 + 30 * DAY)
+    paid(a, "l1", BUYER, "essential", T0 + 28 * DAY, extra=0)
+    assert a.team_of(BUYER, T0 + 40 * DAY).capacity == 4
+
+
+def test_an_upgrade_keeps_the_extra_people_already_paid_for(tmp_path):
+    a, _ = team(tmp_path)
+    a.set_extra_people(BUYER, 1, T0 + 30 * DAY)
+    credit = paid(a, "l1", BUYER, "volume", T0 + 5 * DAY)
+    assert credit.until == T0 + 35 * DAY
+    assert a.team_of(BUYER, T0 + 34 * DAY).capacity == 5
+
+
+def test_buying_a_person_adds_a_place_until_the_plan_ends(tmp_path):
+    a, _ = team(tmp_path)
+    credit = paid(a, "p1", BUYER, "person", T0 + DAY, extra=1)
+    assert not credit.refused and credit.plan == "person" and credit.until == T0 + 30 * DAY
+    paid(a, "p2", BUYER, "person", T0 + 2 * DAY, extra=1)
+    assert a.team_of(BUYER, T0 + 3 * DAY).capacity == 6
+    assert a.access(BUYER, T0 + 3 * DAY).paid_until == T0 + 30 * DAY, "the plan itself is unchanged"
+
+
+def test_a_person_bought_with_no_running_plan_is_refused(tmp_path):
+    a, _ = team(tmp_path)
+    credit = paid(a, "p1", BUYER, "person", T0 + 31 * DAY, extra=1)
+    assert credit.refused
+
+
+def test_a_member_renews_the_buyers_plan(tmp_path):
+    a, code = team(tmp_path)
+    a.join(code, A, "Asha", T0)
+    later = T0 + 31 * DAY
+    credit = paid(a, "l1", BUYER, "essential", later, requested_by=A)
+    assert credit.tg_id == BUYER and credit.until == later + 30 * DAY
+    assert a.access(A, later).active and a.holder_of(A) == BUYER
+    assert a.access(A, later).paid_until == a.access(BUYER, later).paid_until
+
+
+def test_a_member_sees_the_links_they_asked_for(tmp_path):
+    a, code = team(tmp_path)
+    a.join(code, A, "Asha", T0)
+    a.add_link("l1", BUYER, "u", 1999_00, 30, T0 + DAY, T0, "essential", requested_by=A)
+    assert [l.id for l in a.links_of(A)] == ["l1"]
+    assert [l.id for l in a.links_of(BUYER)] == ["l1"]
+    assert a.links_of(B) == []
+    assert a.links_of(A)[0].requested_by == A
+
+
+def test_an_open_link_is_reused_only_for_the_same_price(tmp_path):
+    a, _ = team(tmp_path)
+    a.add_link("l1", BUYER, "u", 1999_00, 30, T0 + DAY, T0, "essential")
+    assert a.open_link(BUYER, T0, plan="essential", amount=1999_00).id == "l1"
+    assert a.open_link(BUYER, T0, plan="essential", amount=2199_00) is None
