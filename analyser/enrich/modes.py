@@ -41,14 +41,17 @@ RULES: list[tuple[str, re.Pattern]] = [
                 r"|\b(chq|cheque)\s*(rtn|return)|\breturned\s*:|\(rej\)|\bclg\s*\(?ret"
                 r"|\b[io]/?w\s*(chq\s*)?(rtn|return)|inward\s*(chq|cheque)\s*return"
                 r"|outward\s*(chq|cheque)\s*return|\brtn\s*(chq|cheque)|\bbounce"
-                r"|\brvsl\b|\breversal\b|\breversed\b|\bupi[\s\-]*rev\b")),
+                r"|\brvsl\b|\breversal\b|\breversed\b|\bupi[\s\-]*rev\b"
+                r"|^reject:")),  # Union Bank: "REJECT:<ref>:INSUFFICIENT FUNDS IN THE ACCOUNT"
     (INTEREST, _r(r"\binterest\b|\bint\.?\s*(pd|paid|cr|credit|coll|on|capitalised)\b|\bint\.pd|^o/sinterest")),
     # ECS / NACH / ACH mandates (EMIs)
     # ECS / NACH / ACH mandates and loan EMIs the bank debits itself ("ABC0123..._EMI_21-09-2026")
     (ECS, _r(r"\b(ecs|nach|achd?|bdecs|si)\b|\bach[\s\-]*d[\s\-]|achd-|ach-d|standing\s*instr"
-             r"|\bmandate\b|\bnach[\-/]|(?<![a-z])emi(?![a-z])|\binstal+ment\b")),
-    (UPI, _r(r"\bupi(mi|kvb)?\b|upi[\-/]|\bupiout\b|@ok|@ybl|@paytm|@axl|@ibl|@upi|@apl|@ptys|@ptyes|@fbl|@fbp|@hdfc|@sbi")),
-    (IMPS, _r(r"\bimps\b|imps[\-/]|mmt/imps|\bp2a\b|imps[a-z]{0,4}\d{8,}")),
+             r"|\bmandate\b|\bnach[\-/]|(?<![a-z])emi(?![a-z])|\binstal+ment\b"
+             r"|^emanch/|^loan\s*recovery\b")),  # Union Bank: e-mandate, the bank's own loan EMI
+    # Union Bank: "UPIAB/<ref>/CR/..." (in), "UPIAR/<ref>/DR/..." (out); same for IMPS
+    (UPI, _r(r"\bupi(mi|kvb|a[br])?\b|upi(a[br])?[\-/]|\bupiout\b|@ok|@ybl|@paytm|@axl|@ibl|@upi|@apl|@ptys|@ptyes|@fbl|@fbp|@hdfc|@sbi")),
+    (IMPS, _r(r"\bimps\b|imps(a[br])?[\-/]|mmt/imps|\bp2a\b|imps[a-z]{0,4}\d{8,}")),
     (RTGS, _r(r"\brtgs\b|rtgs[\-/ ]|rtgsdr|rtgscr|^rtg/")),
     (NEFT, _r(r"\bneft\b|neft[\-/ ]|neftdr|neftcr|\bnft\b")),
     # No keyword, but the bank reference says it: XXXXR5... = RTGS, XXXXH... / XXXXN... = NEFT
@@ -56,7 +59,7 @@ RULES: list[tuple[str, re.Pattern]] = [
     (NEFT, re.compile(r"\b[A-Z]{4}[HN][0-9]{8,}")),
     # Cash: branch deposits/withdrawals, ATM, self cheques
     (CASH, _r(r"\bcash\b|cashdep|cashwdl|cash\s*(dep|wdl|withdrawal|deposit)|\bcsh\b|\batm\b|\bnfs/"
-              r"|\bcwdl\b|\bcsw\b|chq\s*paid[\s\-]*self|self\s*-\s*chq|^\s*your\s*self\s*$|^\s*self\s*$|^(nwd|atw)-")),
+              r"|\bcwdl\b|\bcsw\b|^cardless\s*deposit\b|chq\s*paid[\s\-]*self|self\s*-\s*chq|^\s*your\s*self\s*$|^\s*self\s*$|^(nwd|atw)-")),
     (CARD, _r(r"\bpos\b|pos[\-/_]|^pos\d|^mps/|\bvps/|\bips/|debit\s*card|\becom\b|\bpcd/|card\s*pmt|cards?\s*settl|^\d{6}x{4,}\d{4}\b")),
     (BILLPAY, _r(r"^bil/|\bbbps\b|\bbpay\b|bill\s*pay")),
     (BILLPAY, GATEWAY_BILL),
@@ -66,7 +69,7 @@ RULES: list[tuple[str, re.Pattern]] = [
 # Transfers within the bank (own or third party). Checked after the bank's code column.
 TRANSFER_RULE = _r(r"^inf/|\binft\b|\bft\s*-|\bfund\s*transfer|\bt(r)?fr?\b|\btpt\b"
                    r"|^ebank:|^ift/|^transfer\s+(to|from)\b|fundstransfer|mb-(quick_)?within|within-dr|\bsb\s*trf|^by\s+sb\b|\bib\s*fund|\bdisbursement\b"
-                   r"|^cms/|^to\s+[a-z]|^mob/|\btpft\b|^inb/ift\b"
+                   r"|^cms/|^to\s+[a-z]|^mob/|^mobft/|\btpft\b|^inb/ift\b"
                    r"|^ib\s+i(ft|tg)\b|^mb/\d")  # Canara: "IB IFT <ref> <account> <name>", "MB/<account>/<name>/..."
 
 # Bank code column values (e.g. IOB "COD") that settle the mode when nothing else does

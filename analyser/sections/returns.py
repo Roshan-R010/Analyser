@@ -117,6 +117,8 @@ def build_returns(transactions: list[Transaction],
             (not t.cheque_no and b.amount == (t.credit or t.debit)))), None)
         if same:
             same.entries.append(t)
+            if same.debit and t.credit:  # out and back again (Union Bank's "REJECT:"): the borrower's own payment
+                same.direction = ISSUED
             if not same.reason:
                 same.reason, same.kind = _reason(t.description)
             continue

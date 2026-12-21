@@ -170,3 +170,92 @@ def test_a_statement_over_the_page_limit_is_refused_at_once(tmp_path, monkeypatc
     monkeypatch.setattr(engine, "MAX_PAGES", 2)
     out = service.read_file(tmp_path / "long.pdf")
     assert out.status == service.UNREADABLE and "3 pages" in out.message and "2" in out.message
+
+
+# ---------------------------------------------------------------- Union Bank
+
+def test_union_bank_netbanking_download_is_detected_without_its_name():
+    # The bank's name is only in the logo picture
+    head = ("CAA\nYour Details Account Details\nName M/S SHOP Customer/CIF ID 123456789\n"
+            "Date Transaction Id Remarks Amount( ) Balance( )\n")
+    assert detect_bank_from_text(head, "Page 1 of 1").bank == "union"
+
+
+def test_amounts_printed_to_one_decimal_take_their_paise_from_the_balance():
+    from analyser.readers.generic import _fill_rounded_amounts
+    tx = [_tx(credit="1000", balance="40790.85"),
+          _tx(debit="96.8", balance="40694.09"),      # really 96.76: the bank prints one decimal
+          _tx(credit="10000", balance="50694.09"),
+          _tx(credit="35.4", balance="50729.45")]     # really 35.36
+    _fill_rounded_amounts(tx)
+    assert [t.debit for t in tx] == [D("0"), D("96.76"), D("0"), D("0")]
+    assert tx[3].credit == D("35.36")
+
+
+def test_a_real_mismatch_is_not_hidden_as_rounding():
+    from analyser.readers.generic import _fill_rounded_amounts
+    tx = [_tx(credit="1000", balance="1000.00"), _tx(debit="96.8", balance="902.00")]  # 1.20 off: not rounding
+    _fill_rounded_amounts(tx)
+    assert tx[1].debit == D("96.8")
+
+
+def test_union_profile_turns_on_rounded_amounts():
+    from analyser.readers.generic import ReaderOptions
+    assert ReaderOptions.from_profile(_raw("union")).amounts_rounded
+    assert not ReaderOptions.from_profile(_raw("axis")).amounts_rounded
+
+
+def test_union_bank_upi_and_imps_entries_get_their_mode_and_party():
+    from analyser.enrich.modes import IMPS, UPI, classify
+    from analyser.enrich.parties import extract_name
+    cases = [("UPIAB/123456789012/CR/JAGADEES/UJVN/jagadesh.manic", UPI, "JAGADEES"),
+             ("UPIAR/123456789012/DR/RAJ KUMA/KVBL/rajkumarms0123", UPI, "RAJ KUMA"),
+             ("IMPSAR/631234567890/BV AGRO FOODS/123456789012", IMPS, "BV AGRO FOODS"),
+             ("IMPSAB/631234567890/SRI BHARATHI AGENCI/9312345678", IMPS, "SRI BHARATHI AGENCI")]
+    for text, mode, name in cases:
+        t = Transaction(date=date(2026, 1, 1), description=text, credit=D(100))
+        assert classify(t) == mode, text
+        assert extract_name(text) == name, text
+
+
+def test_union_bank_other_entries_get_their_mode():
+    from analyser.enrich.modes import CASH, ECS, RETURN, TRANSFER, classify
+    cases = [("CARDLESS DEPOSIT/3483/123456789012", CASH),
+             ("MOBFT/V K S FOODS PRIVATE /123456789012", TRANSFER),
+             ("EMANCH/123456789012/Rs118/ADITYA BIRLA CAPITAL LI", ECS),
+             ("Loan Recovery For290012345678901", ECS),
+             ("REJECT:72003926:INSUFFICIENT FUNDS IN THE ACCO", RETURN)]
+    for text, mode in cases:
+        assert classify(Transaction(date=date(2026, 1, 1), description=text, debit=D(100))) == mode, text
+
+
+def test_union_bank_rejected_payment_is_one_bounce_of_the_borrowers_own_payment():
+    from analyser.enrich.modes import assign_modes
+    from analyser.sections.returns import FUNDS, ISSUED, build_returns
+    day = date(2026, 5, 26)
+    tx = [Transaction(date=day, description="REJECT:72003926:INSUFFICIENT FUNDS IN THE ACCO", debit=D(50000)),
+          Transaction(date=day, description="REJECT:72003926:INSUFFICIENT FUNDS IN THE ACCO", credit=D(50000))]
+    assign_modes(tx)
+    r = build_returns(tx)
+    assert len(r.bounces) == 1
+    assert r.bounces[0].kind == FUNDS
+    assert r.bounces[0].direction == ISSUED
+
+
+def test_rounded_amounts_are_found_without_being_told():
+    from analyser.readers.generic import _looks_rounded
+    rounded = [_tx(credit="1000", balance="40790.85"), _tx(debit="96.8", balance="40694.09"),
+               _tx(credit="35.4", balance="40729.45")]
+    assert _looks_rounded(rounded)
+
+
+def test_normal_paise_amounts_are_not_taken_for_rounded():
+    from analyser.readers.generic import _looks_rounded
+    exact = [_tx(credit="1000", balance="1000.00"), _tx(debit="96.76", balance="903.24")]
+    assert not _looks_rounded(exact)
+    # whole-rupee amounts that add up exactly: nothing to fill
+    whole = [_tx(credit="1000", balance="1000.07"), _tx(debit="500", balance="500.07")]
+    assert not _looks_rounded(whole)
+    # a gap bigger than rounding can explain is a real mismatch, never rounding
+    wrong = [_tx(credit="1000", balance="1000.00"), _tx(debit="96.8", balance="902.00")]
+    assert not _looks_rounded(wrong)

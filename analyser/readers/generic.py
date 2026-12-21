@@ -78,6 +78,8 @@ class ReaderOptions:
     totals_per_section: bool = False
     # Heading names of a bank we have no profile for (see layout.heading_rules), to find its heading row
     heading_names: tuple[str, ...] = ()
+    # Amounts are printed to one decimal (Union Bank: 96.76 shows as "96.8"); the balances are exact
+    amounts_rounded: bool = False
 
     @classmethod
     def from_profile(cls, raw: dict | None) -> "ReaderOptions":
@@ -94,7 +96,8 @@ class ReaderOptions:
                    rows_split_across_pages=bool(cfg.get("rows_split_across_pages", False)),
                    grouped_balance=bool(cfg.get("grouped_balance", False)),
                    opening_after_first_rows=bool(cfg.get("opening_after_first_rows", False)),
-                   heading_names=tuple(cfg.get("headings") or ()))
+                   heading_names=tuple(cfg.get("headings") or ()),
+                   amounts_rounded=bool(cfg.get("amounts_rounded", False)))
 
 
 @dataclass
@@ -149,6 +152,8 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
         _add_row(st, row, options)
     if _is_newest_first(st.transactions):
         st.transactions.reverse()
+    if options.amounts_rounded or _looks_rounded(st.transactions):
+        _fill_rounded_amounts(st.transactions)
     _read_printed_totals(pdf, st, options)
     if options.totals_per_section:
         _add_up_section_totals(page_texts, st, options.totals_pattern)
@@ -172,6 +177,39 @@ def _is_newest_first(tx: list[Transaction]) -> bool:
     return backward > forward
 
 
+ROUNDING = Decimal("0.05")  # an amount printed to one decimal is at most this far from the real one
+
+
+def _gaps(tx: list[Transaction]) -> list[Decimal]:
+    """How far each balance is from the one before it plus that row's amount."""
+    return [b.balance - a.balance - b.amount for a, b in zip(tx, tx[1:])
+            if a.balance is not None and b.balance is not None]
+
+
+def _looks_rounded(tx: list[Transaction]) -> bool:
+    """A bank we were not told about prints its amounts to one decimal: every amount is in tenths of a
+    rupee, and the balances miss by a few paise, never more."""
+    if not tx or any((t.debit * 10) % 1 or (t.credit * 10) % 1 for t in tx):
+        return False
+    gaps = [g for g in _gaps(tx) if g]
+    return bool(gaps) and all(abs(g) <= ROUNDING for g in gaps)
+
+
+def _fill_rounded_amounts(tx: list[Transaction]) -> None:
+    """Give an amount printed to one decimal its exact paise from the balances around it. Only a gap
+    the rounding can explain is filled: anything bigger stays, so the balance check still catches it."""
+    for a, b in zip(tx, tx[1:]):
+        if a.balance is None or b.balance is None:
+            continue
+        gap = b.balance - a.balance - b.amount
+        if not gap or abs(gap) > ROUNDING or (b.debit and b.credit):
+            continue
+        if b.debit and b.debit - gap > 0:
+            b.debit -= gap
+        elif b.credit and b.credit + gap > 0:
+            b.credit += gap
+
+
 # ---------------------------------------------------------------- rows
 
 def _is_anchor(line_words: list[Word], table: Table) -> bool:
@@ -183,7 +221,7 @@ def _is_anchor(line_words: list[Word], table: Table) -> bool:
     return parse_date(text) is not None or bool(re.match(r"\d{1,2}[-/ ][A-Za-z]{3}[-/ ]?$", text))
 
 
-_MONEY_WORD = re.compile(r"^(\(?-?[\d,]*\.\d{2}\)?(cr|dr)?\.?|cr|dr|-)$", re.I)
+_MONEY_WORD = re.compile(r"^(\(?-?[\d,]*\.\d{1,2}\)?(\(?(cr|dr)\)?)?\.?|\(?(cr|dr)\)?|-)$", re.I)
 _SPILL_CHECKED = {"debit": _MONEY_WORD, "credit": _MONEY_WORD, "amount": _MONEY_WORD, "balance": _MONEY_WORD,
                   "cheque_no": re.compile(r"^\d{6}$")}
 

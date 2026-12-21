@@ -41,6 +41,7 @@ CHANNEL_WORDS = {
     "UPIOUT", "IFO", "IFI", "IFN", "FRO", "NFT", "RTG", "INW", "OUTW", "OPM", "PMT", "MID", "SETDT",
     "CHQPAID", "CTSS", "RKS", "NWD", "ATW", "CLGINWPR", "CHQNO", "TRANSAC", "UP", "PAYMENTF", "PAYMENTFRO", "PAYMENTFROM", "TP", "EBANK", "WIB",
     "IBFUNDSTRANSFERCR", "IBFUNDSTRANSFERDR",
+    "UPIAB", "UPIAR", "IMPSAB", "IMPSAR",  # Union Bank: in / out
 }
 # The description itself says it went to the borrower's own account
 SELF_TEXT = re.compile(r"self\s*transf|own\s*a/?c\s*transf", re.I)

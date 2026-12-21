@@ -1,0 +1,12 @@
+id: union
+name: Union Bank of India
+detect:
+  # The netbanking download has the bank's name only in its logo picture
+  header: ['\bUBIN0\w{6}\b', 'Union Bank of India', 'Your Details\s+Account Details', '\bCustomer/CIF ID\b']
+reader:
+  # Amounts are printed to one decimal ("96.8" for 96.76); the balances are exact
+  amounts_rounded: true
+details:
+  # "Name M/S SHOP NAME Customer/CIF ID 123456789"
+  holder: '^Name\s+(?P<h>.+?)\s+Customer/CIF ID'
+  account_no: 'Account Number\s+(\d{9,18})\b'

@@ -33,6 +33,8 @@ def tx(d, debit="0", credit="0", balance=None, desc="X", **kw):
     ("500 CR", "500.00"), ("500.00 Cr.", "500.00"), ("₹ 67,058.89", "67058.89"), ("Rs. 1,000.50", "1000.50"),
     ("INR 2,500.00", "2500.00"), (".50", "0.50"), ("-.50", "-0.50"), ("1,000.5", "1000.50"), ("-250", "-250.00"),
     ("1000", "1000.00"), ("0", "0.00"),
+    # Union Bank netbanking: one decimal, Cr/Dr in brackets
+    ("21500.0(Cr)", "21500.00"), ("250.0(Dr)", "-250.00"), ("1,85,000.64(Cr)", "185000.64"), ("500.00 (Dr)", "-500.00"),
 ])
 def test_parse_amount_formats(text, expected):
     assert parse_amount(text) == D(expected)
