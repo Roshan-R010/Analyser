@@ -25,6 +25,9 @@ HOLDER = [
     re.compile(r"(?:account|customer|a/c)\s*(?:holder\s*)?name\s*[:\-]\s*(?P<h>.+?)" + _NEXT_LABEL,
                re.I | re.M),
     re.compile(r"^\s*name\s*[:\-]\s*(?P<h>.+?)" + _NEXT_LABEL, re.I | re.M),
+    # Last: no label, a title then the name on a line of its own ("Mr. NAME", "M/s. FIRM NAME"; SBI)
+    re.compile(r"^\s*(?:Mr|Mrs|Ms|Miss|Dr|Smt|Shri|Sri|Kum|M/s|Messrs)\.?\s+(?P<h>[A-Z][A-Z .&'-]*[A-Z.])\s*$",
+               re.M),
 ]
 # An overdraft / cash credit account: "Product Name 2000 - MSME-OD/OCC", "Account Type : CASH CREDIT".
 # Its balance is money drawn from the bank's limit, so it is below zero by design.
@@ -75,8 +78,11 @@ def read_details(header: str, profile_raw: dict | None = None) -> Details:
     d.overdraft = bool(OVERDRAFT.search(header))
 
     for line in header.splitlines():
-        if PERIOD_LINE.search(line):
-            dates = find_dates(line)
+        if m := PERIOD_LINE.search(line):
+            # The dates after "from" / "period": an earlier date on the line is something else (SBI:
+            # "Account Open Date : 25-09-2013 Statement From : 01-07-2026 To 30-09-2026")
+            after = find_dates(line[m.start():])
+            dates = after if len(after) >= 2 else find_dates(line)
             if len(dates) >= 2 and dates[0] <= dates[1]:
                 d.period_from, d.period_to = dates[0], dates[1]
                 break

@@ -246,3 +246,24 @@ def test_amounts_with_the_side_stuck_on_or_first(text, expected):
                                        ("Cr 10000", "cr"), ("CR10000.00", "cr"), ("10000.00-", "")])
 def test_the_side_is_found_when_stuck_to_the_number(text, side):
     assert amount_side(text) == side
+
+
+def test_the_period_is_the_dates_after_from_not_an_earlier_date_on_the_line():
+    # SBI: the account's opening date comes first on the same line
+    d = read_details("Account Open Date : 25-09-2013 Statement From : 01-07-2026 To 30-09-2026\n")
+    assert (d.period_from, d.period_to) == (date(2026, 7, 1), date(2026, 9, 30))
+
+
+def test_a_period_printed_before_its_label_is_still_read():
+    d = read_details("01/07/2026 to 30/09/2026 (statement period)\n")
+    assert (d.period_from, d.period_to) == (date(2026, 7, 1), date(2026, 9, 30))
+
+
+def test_a_name_after_a_title_on_its_own_line_is_the_holder_for_any_bank():
+    assert read_details("BRANCH ROAD\nMr. RAVI KUMAR S\nPin Code : 600001\n").holder.upper() == "RAVI KUMAR S"
+    assert read_details("M/s. SRI BALAJI TRADERS\nAccount No : 12345678901\n").holder.upper() == "SRI BALAJI TRADERS"
+
+
+def test_a_labelled_name_still_wins_over_a_title_line():
+    d = read_details("Mr. NOMINEE PERSON\nAccount Holder Name : RAVI KUMAR\n")
+    assert d.holder.upper() == "RAVI KUMAR"
