@@ -231,3 +231,18 @@ def test_bob_account_number_in_both_of_its_layouts():
     new = read_details("Customer Id: UAX000000 Account No: 123XXXXXXXX456\nBranch Name: SOMEWHERE\n", raw)
     assert old.account_no == "12345678901234"
     assert new.account_no == "123XXXXXXXX456", "the TRAN DATE / NARRATION layout masks the middle digits"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("10000cr", "10000.00"), ("10,000.00Cr", "10000.00"), ("10000dr", "-10000.00"),
+    ("10000.00-", "-10000.00"), ("1,234.50-", "-1234.50"),  # a trailing minus: an overdrawn balance
+    ("Cr 10000", "10000.00"), ("Dr 10,000.00", "-10000.00"), ("CR10000.00", "10000.00"),  # the side first
+])
+def test_amounts_with_the_side_stuck_on_or_first(text, expected):
+    assert parse_amount(text) == D(expected)
+
+
+@pytest.mark.parametrize("text,side", [("10000cr", "cr"), ("10,000.00Cr", "cr"), ("500.00DR.", "dr"),
+                                       ("Cr 10000", "cr"), ("CR10000.00", "cr"), ("10000.00-", "")])
+def test_the_side_is_found_when_stuck_to_the_number(text, side):
+    assert amount_side(text) == side

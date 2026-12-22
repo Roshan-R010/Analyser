@@ -13,6 +13,8 @@ Chat flow
     /revoke ID        owner only: end someone's plan now (after a refund)
     /stats            admin only: reports, customers, payments, plans and Claude readings
     /notify ID        owner only: tell someone the format of their statement now works
+    /sendreport       owner only, as a reply to a statement the bot forwarded: once it reads, its report
+                      goes to that customer (free: it uses none of their reports)
 
 Statements the reader cannot handle
     * They go to the developer (ADMIN_ID, or the only owner), as an unlocked copy: never with the password.
@@ -41,6 +43,7 @@ import asyncio
 import io
 import logging
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -930,8 +933,8 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
             sent = await _send_to_developer(update, context, path, password, outcome)
             path.unlink(missing_ok=True)
             await update.effective_message.reply_text(
-                f"✕ {name}\nThis bank or layout isn't supported yet. I've sent it to our developer.\n"
-                "You'll get a message here when it works." if sent else f"✕ {name}\n{outcome.message}")
+                f"✕ {name}\nThis format isn't supported. You'll get the report within an hour or two."
+                if sent else f"✕ {name}\n{outcome.message}")
     if s.waiting is None and s.queue:  # this one is settled: on to the next file that arrived meanwhile
         nxt = s.queue.pop(0)
         await update.effective_message.reply_text(f"Reading {s.shown(nxt.name)}…")
@@ -964,7 +967,8 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
                        f"could not be read.\n{outcome.message[:300]}"
                        if outcome.status == service.CHECK else
                        f"Unsupported statement from {user_id}\n{outcome.status}: {outcome.message[:300]}\n"
-                       f"When it works, send: /notify {user_id}") + FORWARD_NOTE
+                       f"When it works, reply /sendreport to this message (or send /notify {user_id} to "
+                       "ask them to send it again).") + FORWARD_NOTE
             sent = [await context.bot.send_document(chat_id=admin, document=fh, filename=s.shown(path.name),
                                                     caption=caption)]
         if new_layout:
@@ -972,7 +976,7 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
             name = str(outcome.loaded.suggested_profile.get("id") or "new_bank")
             sent.append(await context.bot.send_document(chat_id=admin, document=io.BytesIO(profile.encode()),
                                                         filename=f"{name}.yaml"))
-        _mark_for_deletion(context.application, admin, sent)
+        _mark_for_deletion(context.application, admin, sent, customer_id=user_id)
         log.info("%s statement from %s sent to the developer", "new-layout" if new_layout else "unsupported", user_id)
         return True
     except (TelegramError, OSError) as e:
@@ -989,7 +993,7 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
 FORWARD_NOTE = "\n\nThis will be deleted from this chat in 2 days: save what you need to your laptop."
 
 
-def _mark_for_deletion(app, chat_id: int, messages) -> None:
+def _mark_for_deletion(app, chat_id: int, messages, customer_id: int | None = None) -> None:
     """Remember the forwarded messages, so delete_forwards removes them after FORWARD_KEEP, even after a restart."""
     accounts: Accounts | None = app.bot_data.get("accounts")
     if not accounts:
@@ -997,7 +1001,7 @@ def _mark_for_deletion(app, chat_id: int, messages) -> None:
         return
     for m in messages:
         if getattr(m, "message_id", None) is not None:
-            accounts.add_forward(chat_id, m.message_id, now() + FORWARD_KEEP)
+            accounts.add_forward(chat_id, m.message_id, now() + FORWARD_KEEP, customer_id)
 
 
 async def delete_forwards(app) -> None:
@@ -1037,6 +1041,79 @@ async def notify(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 MENU)
     log.info("owner %s told %s their format works", user_id, who)
     await update.message.reply_text(f"Told {who}.")
+
+
+CUSTOMER_IN_CAPTION = re.compile(r"\b(?:from|for) (\d+)\b")
+
+
+async def sendreport(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Owner only, as a reply to a statement the bot forwarded: read it again (with the reader as it is
+    now) and, if it reads, send its report to the customer. Free: it uses none of their reports. The copy
+    and the report are deleted straight after."""
+    user_id = update.effective_user.id
+    if not is_owner(user_id, context):
+        log.info("refused /sendreport from %s", user_id)
+        return
+    reply = update.message.reply_text
+    replied = getattr(update.message, "reply_to_message", None)
+    doc = getattr(replied, "document", None)
+    if doc is None:
+        await reply("Reply /sendreport to the statement PDF the bot sent you.")
+        return
+    args = context.args or []
+    typed = int(args[0]) if args and args[0].isdigit() else None
+    accounts: Accounts | None = context.application.bot_data.get("accounts")
+    sender = accounts.forward_customer(user_id, getattr(replied, "message_id", None)) \
+        if accounts else None
+    if sender is not None and typed is not None and typed != sender:
+        await reply(f"That PDF came from {sender}, not {typed}. Nothing was sent.")
+        return
+    who = sender if sender is not None else typed
+    if who is None:  # forwarded before senders were kept: the caption names them, but it must be typed
+        found = CUSTOMER_IN_CAPTION.search(getattr(replied, "caption", "") or "")
+        await reply("I don't know who sent that PDF. Check the id in its caption and reply with: "
+                    + (f"/sendreport {found.group(1)}" if found else "/sendreport ID"))
+        return
+    folder = Path(tempfile.mkdtemp(prefix="sendreport_"))
+    try:
+        path = folder / "statement.pdf"
+        await (await doc.get_file()).download_to_drive(path)
+        reader = context.application.bot_data.get("layout_reader")
+        async with BUSY:
+            outcome = await asyncio.to_thread(service.read_file, path, None, layout_reader=reader)
+            if not outcome.ok:
+                await reply(f"It still doesn't read ({outcome.status}): {outcome.message[:300]}\n"
+                            f"Nothing was sent to {who}.")
+                return
+            result = await asyncio.to_thread(service.make_report, [outcome.loaded], folder / "report.pdf")
+        caption = (f"✓ Here's the report for {getattr(doc, 'file_name', '') or 'your statement'}.\n"
+                   f"{result.summary}")[:1000]
+        if await _send_report_to(context.bot, who, result, caption):
+            log.info("owner %s sent the report of a fixed statement to %s", user_id, who)
+            await reply(f"✓ Sent the report to {who}.\n{outcome.message[:300]}")
+        else:
+            await reply(f"Could not send the report to {who} (they blocked the bot, or Telegram timed out).")
+    except Exception as e:  # a failed download or report must not take the bot down
+        log.error("/sendreport for %s failed\n%s", who, stack_only(e))
+        await reply(f"Something went wrong; nothing was sent to {who}.")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+async def _send_report_to(bot, chat_id: int, result: service.ReportResult, caption: str) -> bool:
+    """Upload a report into someone else's chat, patiently. False if they blocked the bot or it timed out."""
+    for attempt in range(1, SEND_TRIES + 1):
+        try:
+            with result.pdf.open("rb") as fh:
+                await bot.send_document(chat_id=chat_id, document=fh, filename="Statement analysis.pdf",
+                                        caption=caption, read_timeout=SEND_TIMEOUT, write_timeout=SEND_TIMEOUT,
+                                        connect_timeout=30, pool_timeout=30)
+            return True
+        except Forbidden:
+            return False
+        except (TimedOut, NetworkError):
+            log.warning("report upload to %s timed out (try %d of %d)", chat_id, attempt, SEND_TRIES)
+    return False
 
 
 @in_turn
@@ -1145,6 +1222,7 @@ def build_app(token: str, allowed_ids: set[int], accounts: Accounts | None = Non
     app.add_handler(CommandHandler("revoke", revoke))
     app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("notify", notify))
+    app.add_handler(CommandHandler("sendreport", sendreport))
     app.add_handler(CommandHandler("team", team_cmd))
     app.add_handler(CommandHandler("leave", leave_cmd))
     app.add_handler(CallbackQueryHandler(on_button))

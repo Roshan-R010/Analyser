@@ -283,7 +283,8 @@ class Accounts:
                                         ("users", "period_start", "integer"), ("users", "allowance", "integer"),
                                         ("reports", "holder", "integer"), ("ai_reads", "holder", "integer"),
                                         ("payment_links", "extra", "integer"),
-                                        ("payment_links", "requested_by", "integer")):
+                                        ("payment_links", "requested_by", "integer"),
+                                        ("forwards", "customer_id", "integer")):
                 cols = {row[1] for row in c.execute(f"pragma table_info({table})")}
                 if column not in cols:
                     c.execute(f"alter table {table} add column {column} {kind}")
@@ -477,11 +478,18 @@ class Accounts:
 
     # ------------------------------------------------------------ statements forwarded to the developer
 
-    def add_forward(self, chat_id: int, message_id: int, delete_at: int) -> None:
-        """A message carrying a customer's statement, to be deleted from that chat at delete_at."""
+    def add_forward(self, chat_id: int, message_id: int, delete_at: int, customer_id: int | None = None) -> None:
+        """A message carrying a customer's statement (customer_id: whose), to be deleted from that chat at
+        delete_at."""
         with self._write() as c:
-            c.execute("insert or replace into forwards (chat_id, message_id, delete_at) values (?, ?, ?)",
-                      (chat_id, message_id, delete_at))
+            c.execute("insert or replace into forwards (chat_id, message_id, delete_at, customer_id) "
+                      "values (?, ?, ?, ?)", (chat_id, message_id, delete_at, customer_id))
+
+    def forward_customer(self, chat_id: int, message_id: int) -> int | None:
+        """Whose statement a forwarded message carries; None if not recorded (or forwarded before this was kept)."""
+        rows = self._read("select customer_id from forwards where chat_id = ? and message_id = ?",
+                          (chat_id, message_id))
+        return rows[0][0] if rows else None
 
     def due_forwards(self, now: int) -> list[tuple[int, int]]:
         """(chat_id, message_id) of every forward whose time has come, oldest first."""

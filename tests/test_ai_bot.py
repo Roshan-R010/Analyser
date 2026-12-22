@@ -85,7 +85,7 @@ def test_without_a_claude_key_files_are_read_as_before(tmp_path, monkeypatch):
                         lambda path, password=None: calls.append(path) or service.FileOutcome(
                             service.REJECTED, path.name, service.UNKNOWN_FORMAT_MESSAGE))
     c.run(tgbot.on_document, document=doc_for(b"%PDF-1.4 NEW", "odd.pdf"))
-    assert calls and "developer" in c.said[-1]
+    assert calls and "hour or two" in c.said[-1]
 
 
 def test_claude_readings_are_counted_per_day(tmp_path):

@@ -71,6 +71,8 @@ def parse_amount(text: str) -> Decimal | None:
         return Decimal("0.00")
     t = t.replace(" ", "")
     t = re.sub(r"(?i)\((cr|dr)\)$", r"\1", t)  # Union Bank: "21500.0(Cr)"
+    t = re.sub(r"(?i)^(cr|dr)\.?([\d,]*\.?\d+)$", r"\2\1", t)  # the side first: "Cr 10000", "DR10,000.00"
+    t = re.sub(r"^([\d,]*\.?\d+)-$", r"-\1", t)  # a trailing minus: "10000.00-" (an overdrawn balance)
     t = re.sub(r"(?i)(cr|dr)\.?$", r" \1", t)
     # Some banks drop the leading zero: ".00", "-.50"
     t = re.sub(r"^(\(?-?)\.(\d)", r"\g<1>0.\2", t)
@@ -90,10 +92,12 @@ def parse_amount(text: str) -> Decimal | None:
 
 def amount_side(text: str) -> str:
     """'dr', 'cr' or '' from a Dr/Cr marker in the text."""
-    m = re.search(r"\b(dr|cr|debit|credit|d|c)\b\.?", text or "", re.I)
+    m = (re.search(r"\b(dr|cr|debit|credit|d|c)\b\.?", text or "", re.I)
+         or re.search(r"\d(dr|cr)\.?$|^(?:\s*)(dr|cr)(?=\d)", (text or "").strip(), re.I))  # stuck on: "10000cr", "CR10000"
     if not m:
         return ""
-    return "dr" if m.group(1).lower().startswith("d") else "cr"
+    word = next(g for g in m.groups() if g)
+    return "dr" if word.lower().startswith("d") else "cr"
 
 
 def find_dates(text: str) -> list[date]:
