@@ -130,10 +130,10 @@ def test_the_forwarded_caption_says_how_to_send_the_report(tmp_path, monkeypatch
     assert "/sendreport" in c.sent_docs[0][3]
 
 
-def test_the_customer_is_told_the_report_comes_within_an_hour_or_two(tmp_path, monkeypatch):
+def test_the_customer_is_told_the_report_comes_soon(tmp_path, monkeypatch):
     from test_forward import customer
     from test_privacy import doc_for
     c, _ = customer(tmp_path, monkeypatch)
     c.run(tgbot.on_document, document=doc_for(b"%PDF-1.4 ORIGINAL", "tmb.pdf"))
-    assert "This format isn't supported. You'll get the report within an hour or two." in c.said[-1]
+    assert "This format isn't supported currently. You'll get the report soon." in c.said[-1]
     assert "developer" not in c.said[-1] and "fixed" not in c.said[-1]

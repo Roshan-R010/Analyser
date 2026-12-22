@@ -933,7 +933,7 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
             sent = await _send_to_developer(update, context, path, password, outcome)
             path.unlink(missing_ok=True)
             await update.effective_message.reply_text(
-                f"✕ {name}\nThis format isn't supported. You'll get the report within an hour or two."
+                f"✕ {name}\nThis format isn't supported currently. You'll get the report soon."
                 if sent else f"✕ {name}\n{outcome.message}")
     if s.waiting is None and s.queue:  # this one is settled: on to the next file that arrived meanwhile
         nxt = s.queue.pop(0)

@@ -49,7 +49,7 @@ def test_an_unsupported_statement_goes_to_the_developer(tmp_path, monkeypatch):
     chat, content, filename, caption = c.sent_docs[0]
     assert chat == ADMIN and content == b"%PDF-1.4 ORIGINAL" and filename == "tmb.pdf"
     assert str(ME) in caption and f"/notify {ME}" in caption
-    assert "hour or two" in c.said[-1] and "tmb.pdf" in c.said[-1]
+    assert "report soon" in c.said[-1] and "tmb.pdf" in c.said[-1]
     assert not any(c.user_data["session"].folder.iterdir()), "nothing is kept on the server"
 
 
