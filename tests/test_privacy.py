@@ -17,6 +17,43 @@ from test_billing_bot import OWNER, PayChat
 from analyser import service
 from analyser.frontends import tgbot
 
+
+def test_public_privacy_while_waiting_for_password(tmp_path, monkeypatch):
+    monkeypatch.setenv("PRIVACY_CONTACT", "Operator · privacy@example.org")
+    c = PayChat(tmp_path)
+    session = tgbot.session_of(c.context)
+    session.waiting = session.folder / "1.pdf"
+    c.run(tgbot.privacy, text="/privacy")
+    assert session.waiting and not c.deleted and not c.pushed
+    assert len(c.said) == 1 and len(c.said[0]) < 4096
+    for phrase in ("privacy@example.org", "unlocked PDF", "48 hours", "Claude", "end-to-end", "/clear",
+                   "improving statement recognition", "Customer financial information is never sold."):
+        assert phrase in c.said[0]
+    assert any("privacy" in getattr(h, "commands", ()) and h.callback is tgbot.privacy
+               for h in tgbot.build_app("123:abc", set()).handlers[0])
+    tgbot.end_session(c.context)
+
+
+def test_direct_upload_has_no_privacy_message(tmp_path, monkeypatch):
+    tagged_reading(monkeypatch)
+    c = PayChat(tmp_path, user_id=OWNER)
+    c.run(tgbot.on_document, document=doc_for(b"fake", "test.pdf"))
+    assert "Reading it now" in c.said[0]
+    assert all("privacy" not in m.lower() and "developer" not in m for m in c.said)
+    tgbot.end_session(c.context)
+
+
+def test_policy_only_on_request_before_payment(tmp_path, monkeypatch):
+    monkeypatch.delenv("PRIVACY_CONTACT", raising=False)
+    c = PayChat(tmp_path)
+    c.run(tgbot.start)
+    assert c.said[0] == tgbot.HELP
+    assert all("unlocked PDF" not in m and "developer" not in m for m in c.said)
+    assert any(b.text == tgbot.MENU_PRIVACY for row in c.markups[0].keyboard for b in row)
+    c.run(tgbot.on_menu, text=tgbot.MENU_PRIVACY)
+    assert c.said[-1] == tgbot.PRIVACY
+
+
 SECRET_NAME = "SIRAJ MILK AGENCY april.pdf"
 SECRET_PASSWORD = "Siraj@1985"
 

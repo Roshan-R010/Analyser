@@ -83,7 +83,12 @@ People send statement PDFs to a Telegram bot and get the report PDF back. It use
    (comma separated for several people). With none listed, nobody can use the bot. Restart the bot.
 4. In the chat: send the PDF(s) of one borrower (it asks for a password if needed), then `/report`.
 
-Statements live in a temp folder only until the report is sent; passwords are never stored and their
-message is deleted; the log has ids and events only. Telegram bot chats are not end-to-end encrypted,
-so tell borrowers where their statement goes. Telegram lets a bot download files up to 20 MB.
+Set `PRIVACY_CONTACT` in `.env` to the public operator name, address, grievance officer and email.
+Include [docs/terms.md](docs/terms.md) in the deployment. The Terms button and `/terms` read this file directly.
+Add `terms - Customer agreement and refunds` and `privacy - How we handle statements` in @BotFather and register the
+public policy URL once the [web draft](docs/privacy-policy.md) is complete. The Privacy policy button and `/privacy`
+open the policy on demand, even before payment. The bot does not record consent.
+Telegram cloud chats lack end-to-end encryption. The bot tries to delete password messages.
+Working files normally clear after delivery, /clear or an hour idle. Separate unlocked developer
+copies can be sent even for successful reports. Telegram lets a bot download files up to 20 MB.
 The bot runs only while `run_bot.py` is running: for 24/7 it needs an always-on machine (a small server).

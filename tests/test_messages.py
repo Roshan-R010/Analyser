@@ -16,8 +16,12 @@ def short(messages):
 
 
 def test_welcome_names_the_product_and_says_what_to_do():
-    assert tgbot.HELP.startswith("StatementSense") and tgbot.MENU_REPORT in tgbot.HELP
-    short([tgbot.HELP])
+    assert "StatementSense" in tgbot.HELP and tgbot.MENU_REPORT in tgbot.HELP
+    commands = {cmd for h in tgbot.build_app("123:abc", set()).handlers[0] for cmd in getattr(h, "commands", ())}
+    listed = {line.split()[0][1:] for line in tgbot.HELP.splitlines() if line.startswith("/")}
+    assert {"pay", "plan", "report", "clear", "privacy", "terms", "team", "leave", "myid", "help"} == listed
+    assert listed <= commands
+    assert len(tgbot.HELP) < 500
 
 
 def test_paying_messages_are_short(tmp_path):
@@ -29,7 +33,8 @@ def test_paying_messages_are_short(tmp_path):
     c.rp.pay("plink_1")
     c.tap("check")
     c.run(tgbot.plan_cmd)
-    short(c.said)
+    assert c.said[0] == tgbot.HELP
+    short(c.said[1:])
 
 
 def test_statement_messages_are_short_and_use_the_real_file_name(tmp_path, monkeypatch):

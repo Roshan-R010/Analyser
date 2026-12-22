@@ -7,7 +7,9 @@ Chat flow
     /report           makes the report from the statements sent so far
     /clear            forget everything sent so far
     /myid             shows your Telegram id
-    /plan             your plan: days left, reports used, pay or renew
+    /privacy          public data handling notice, even without a plan
+    /terms            customer agreement, billing, refunds and report limitations
+    /plan, /pay       your plan: days left, reports used, pay or renew
     /grant ID DAYS [PLAN] [paid]  owner only: give someone days on a plan; with 'paid' they get the
                       payment message (for someone who paid you outside the bot)
     /revoke ID        owner only: end someone's plan now (after a refund)
@@ -88,17 +90,72 @@ BUSY = asyncio.Semaphore(1)  # reading and printing are heavy: one at a time, ev
 
 MENU_REPORT, MENU_CLEAR, MENU_PLAN, MENU_HELP = "📄 Make report", "🔄 Start over", "💳 My plan", "❓ Help"
 MENU_TEAM = "👥 Team"
-MENU = ReplyKeyboardMarkup([[MENU_REPORT, MENU_CLEAR], [MENU_PLAN, MENU_TEAM, MENU_HELP]], resize_keyboard=True,
+MENU_PRIVACY = "🔒 Privacy policy"
+MENU_TERMS = "📋 Terms"
+MENU = ReplyKeyboardMarkup([[MENU_REPORT, MENU_CLEAR], [MENU_PLAN, MENU_TEAM], [MENU_HELP, MENU_TERMS, MENU_PRIVACY]],
+                           resize_keyboard=True,
                            is_persistent=True)  # the buttons that stay under the chat
 AFTER_STATEMENT = InlineKeyboardMarkup([[InlineKeyboardButton(MENU_REPORT, callback_data="report"),
                                          InlineKeyboardButton("➕ Add another", callback_data="more")]])
 
 HELP = (
-    "StatementSense turns bank statements into a lending report.\n"
-    f"Send the PDFs of one borrower (up to {MAX_FILES}), then tap {MENU_REPORT}.\n"
-    "Locked PDF? I ask for the password once and delete your message.\n"
-    "New bank? Set up by AI (Anthropic), copy to our developer."
-)  # /team is offered in /plan: the welcome stays within the short-message limit
+    "Welcome to StatementSense!\n"
+    f"Send up to {MAX_FILES} PDFs for one borrower, then tap {MENU_REPORT}.\n\n"
+    "/report - Make a lending report\n"
+    "/clear - Clear the current session\n"
+    "/plan - Check usage and expiry\n"
+    "/pay - View plans and renewal options\n"
+    "/team - Manage your team\n"
+    "/leave - Leave a team\n"
+    "/myid - Show your Telegram ID\n"
+    "/terms - Read the agreement and refund terms\n"
+    "/privacy - Read the privacy policy\n"
+    "/help - Show this guide"
+)
+
+PRIVACY = """StatementSense · Privacy policy
+
+Before you send a PDF
+Use a private chat. Only share statements you have authority to share. If you act for a borrower, explain this policy to them first and obtain the permissions needed for these uses.
+
+Your report
+We read your PDF, including names, account details, balances, transactions and information about other people, to check entries and return a lending report. Review it against the original before relying on it.
+
+Telegram and passwords
+Uploads and replies are encrypted in transit. Telegram bot chats are stored in the cloud and are not end-to-end encrypted. Statements and reports may stay in chat history and on devices.
+
+Only send the PDF password when asked. Never send banking credentials, PINs or OTPs. We keep the password in session memory and may try it on other files in that session. We try to delete the password message. Check your chat in case deletion fails.
+
+AI assistance
+For unfamiliar layouts, we may send masked text from page one and sometimes the start of page two to Anthropic's Claude to identify columns and labels. We do not send Claude the PDF or password. Dates and bank details can remain and masking may miss information.
+
+Statement review
+Statements that cannot be processed accurately or require support for unfamiliar formats may be securely accessed for troubleshooting, improving statement recognition and correcting processing errors. Working copies are targeted for deletion within 48 hours of submission. Customer financial information is never sold.
+
+For manual review, the bot may automatically send the full unlocked PDF, filename, your Telegram ID and diagnostic details to the StatementSense operator in a separate Telegram chat. This can happen even if you receive a report, including for new formats read with Claude. The operator may download the file. The PDF password is excluded.
+
+Deletion
+Chat deletion is attempted about 47 hours after forwarding. Computer cleanup is manual. Delays or errors can extend these times.
+
+Bot working files normally clear after successful delivery, /clear or about an hour of inactivity. Failed delivery may leave files for retry. /clear does not remove chat history, manual review copies or data already sent to providers. Delete your own messages and downloads separately.
+
+Accounts and payments
+We retain Telegram IDs, visits, plan, team, usage, payment and event records beyond the session for access, billing and support. The admin may receive your name, username and ID on first use. Team buyers see member names and report counts. Razorpay receives payer and plan holder Telegram IDs, plan and payment details when we create a payment link.
+
+Your choices
+If you cannot allow these uses, do not upload. Use /clear to end your current session. For privacy questions, withdrawal, corrections or deletion requests, contact the operator. Do not include a statement or password."""
+
+
+async def privacy(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    contact = os.environ.get("PRIVACY_CONTACT", "").strip()
+    text = PRIVACY + (f"\n\nPrivacy contact\n{contact}" if contact else "")
+    await update.effective_message.reply_text(text, disable_web_page_preview=True)
+
+
+async def terms(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Display the public terms without recording agreement."""
+    path = Path(__file__).resolve().parents[2] / "docs" / "terms.md"
+    await update.effective_message.reply_text(path.read_text(encoding="utf-8").strip(), disable_web_page_preview=True)
 
 
 # ---------------------------------------------------------------- settings
@@ -359,15 +416,15 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         from analyser.frontends.team_bot import join_from_start
         await join_from_start(update, context, args[0][5:])
         return
-    if await allowed(update, context):
-        await update.effective_message.reply_text(HELP, reply_markup=MENU)
+    await update.effective_message.reply_text(HELP, reply_markup=MENU)
+    await allowed(update, context)  # Show plan options too when access is inactive.
 
 
 async def on_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """A tap on the menu under the chat. Registered before the text handler, so a tap is never taken
     for a statement password."""
     action = {MENU_REPORT: report, MENU_CLEAR: clear, MENU_PLAN: plan_cmd, MENU_HELP: start,
-              MENU_TEAM: team_cmd}.get(update.message.text)
+              MENU_TEAM: team_cmd, MENU_PRIVACY: privacy, MENU_TERMS: terms}.get(update.message.text)
     if action:
         await action(update, context)
 
@@ -707,53 +764,49 @@ async def grant(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.message.reply_text(f"Done: {who} now has access until {date_text(until)}.")
 
 
+STATS_CUSTOMERS = 40  # customers listed in /stats (a Telegram message holds about 4,000 characters)
 CLAUDE_INR_EACH = 0.10  # about what one Claude reading costs on Haiku (CLAUDE.md)
 
 
 def stats_text(s, plans: tuple[Plan, ...], at: int | None = None) -> str:
-    """The /stats message for the owner: money first, then customers, reports, teams and Claude."""
+    """The /stats message for the owner: payments by plan, reports, and Claude."""
     name = {p.id: p.name for p in plans} | {PERSON: "Extra people"}
+    order = [p.id for p in plans] + [PERSON]
     money = lambda n: f"₹{n:,}"
     count = lambda n, one, many: f"{n} {one if n == 1 else many}"
-    by_plan = " · ".join(f"{name.get(k, k)} {n} ({money(r)})" for k, (n, r) in sorted(
-        s.money_30d_by_plan.items(), key=lambda kv: -kv[1][1])) or "none"
-    active = " · ".join(f"{name.get(k, k)} {v}" for k, v in sorted(s.active.items())) or "none"
-    top = " · ".join(f"{who} ({n})" for who, n in s.top_7d) or "none"
+    by_plan = sorted(s.money_all_by_plan.items(), key=lambda kv: order.index(kv[0]) if kv[0] in order else 99)
     when = datetime.fromtimestamp(at or now(), IST).strftime("%d %b %Y, %I:%M %p").lstrip("0")
-    lines = [
-        f"📊 StatementSense · {when}",
-        "",
-        "💰 Money",
-        f"  Today: {money(s.paid_today_inr)} · {count(s.paid_today, 'payment', 'payments')}",
-        f"  7 days: {money(s.paid_7d_inr)} · {count(s.paid_7d, 'payment', 'payments')}",
-        f"  30 days: {money(s.paid_30d_inr)} · {count(s.paid_30d, 'payment', 'payments')}",
-        f"  All time: {money(s.paid_all_inr)} · {count(s.paid_all, 'payment', 'payments')}",
-        f"  30 days by plan: {by_plan}",
-        f"  Payment links not paid yet: {s.waiting_links}",
-        "",
-        "👤 Customers",
-        f"  Plans running: {sum(s.active.values())} ({active})",
-        f"  People who can use the bot: {s.people_with_access} (teams included)",
-        f"  New in 30 days: {s.new_customers_30d} · Renewed in 30 days: {s.renewals_30d}",
-        f"  Ending in 3 days: {s.ending_soon} · Ended in the last 7 days: {s.ended_7d}",
+    lines = [f"📊 StatementSense · {when}", "", "💰 Money"]
+    lines += [f"  {name.get(k, k)}: {n} ({money(r)})" for k, (n, r) in by_plan] or ["  No payments yet"]
+    if by_plan:
+        lines.append(f"  Total: {count(s.paid_all, 'payment', 'payments')} ({money(s.paid_all_inr)})")
+    lines += [
         "",
         "📄 Reports",
-        f"  Today: {s.reports_today} · Yesterday: {s.reports_yesterday}",
-        f"  7 days: {s.reports_7d} · 30 days: {s.reports_30d} · All time: {s.reports_all}",
-        f"  People making reports: today {s.people_today} · 7 days {s.people_7d}",
-        f"  Most reports in 7 days (Telegram id): {top}",
+        f"  Today: {s.reports_today}",
+        f"  7 days: {s.reports_7d}",
+        f"  All time: {s.reports_all}",
         "",
-        "👥 Teams",
-        f"  {count(s.teams, 'team', 'teams')} · {count(s.team_members, 'member', 'members')} besides the buyers"
-        f" · {count(s.extra_people, 'extra person', 'extra people')} paid for",
-        "",
-        "🤖 Claude (new bank layouts)",
-        f"  Today: {s.ai_today} · 7 days: {s.ai_7d} · 30 days: {s.ai_30d}",
-        f"  Cost in 30 days: about ₹{s.ai_30d * CLAUDE_INR_EACH:,.0f}",
+        "🤖 Claude",
+        f"  Times: {s.ai_all}",
+        f"  Cost: about ₹{cost:,.2f}" if (cost := s.ai_all * CLAUDE_INR_EACH) < 100 else f"  Cost: about ₹{cost:,.0f}",
     ]
+    lines += ["", "👥 Reports by customer (today · 7 days · all time)"]
+    shown = s.reports_by_customer[:STATS_CUSTOMERS]
+    three = lambda n: f"{n[0]} · {n[1]} · {n[2]}"
+    for buyer, people in shown:
+        if len(people) == 1:
+            lines.append(f"  {buyer}: {three(people[0][1])}")
+        else:
+            total = tuple(sum(n[k] for _, n in people) for k in range(3))
+            lines.append(f"  {buyer} (team of {len(people)}): {three(total)}")
+            lines += [f"     {who}: {three(n)}" for who, n in people]
+    if not shown:
+        lines.append("  None yet")
+    if len(s.reports_by_customer) > len(shown):
+        lines.append(f"  …and {len(s.reports_by_customer) - len(shown)} more")
     if s.refunds_needed:
-        lines += ["", f"⚠ Refunds to do: {s.refunds_needed}. These payments were not added (a second plan, or an",
-                  "  extra person after the plan ended). Refund them in the Razorpay dashboard."]
+        lines += ["", f"⚠ Refunds to do: {s.refunds_needed}. Refund them in the Razorpay dashboard."]
     return "\n".join(lines)
 
 
@@ -907,10 +960,10 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
     pos = f" ({number} of {s.count})" if s.count > 1 and number.isdigit() else ""
     if outcome.status == service.NEEDS_PASSWORD:
         s.waiting, s.tries = path, 0
-        await update.effective_message.reply_text(f"🔒 {name}{pos} is locked.\nSend its password. I'll delete your message.")
+        await update.effective_message.reply_text(f"🔒 {name}{pos} is locked.\nSend only its PDF password. I'll try to delete your message.")
     elif outcome.status == service.WRONG_PASSWORD and remembered:
         s.password, s.waiting, s.tries = None, path, 0  # its own password, and all three tries for it
-        await update.effective_message.reply_text(f"🔒 {name}{pos} has a different password.\nSend it. I'll delete your message.")
+        await update.effective_message.reply_text(f"🔒 {name}{pos} has a different password.\nSend only its PDF password. I'll try to delete your message.")
     elif outcome.status == service.WRONG_PASSWORD:
         s.tries += 1
         if s.tries >= MAX_PASSWORD_TRIES:
@@ -1214,10 +1267,12 @@ def build_app(token: str, allowed_ids: set[int], accounts: Accounts | None = Non
                         layout_reader=layout_reader)
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", start))
+    app.add_handler(CommandHandler("privacy", privacy))
+    app.add_handler(CommandHandler("terms", terms))
     app.add_handler(CommandHandler("myid", myid))
     app.add_handler(CommandHandler("clear", clear))
     app.add_handler(CommandHandler("report", report))
-    app.add_handler(CommandHandler("plan", plan_cmd))
+    app.add_handler(CommandHandler(["plan", "pay"], plan_cmd))
     app.add_handler(CommandHandler("grant", grant))
     app.add_handler(CommandHandler("revoke", revoke))
     app.add_handler(CommandHandler("stats", stats))
@@ -1227,7 +1282,7 @@ def build_app(token: str, allowed_ids: set[int], accounts: Accounts | None = Non
     app.add_handler(CommandHandler("leave", leave_cmd))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.Document.ALL, on_document))
-    app.add_handler(MessageHandler(filters.Text([MENU_REPORT, MENU_CLEAR, MENU_PLAN, MENU_HELP, MENU_TEAM]), on_menu))
+    app.add_handler(MessageHandler(filters.Text([button.text for row in MENU.keyboard for button in row]), on_menu))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))  # after the menu: passwords
     app.add_error_handler(on_error)
     return app

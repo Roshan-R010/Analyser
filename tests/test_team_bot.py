@@ -310,10 +310,12 @@ def test_stats_are_grouped_and_detailed(tmp_path):
     buyer.tap("check")
     buyer.accounts.record_ai_read(MEMBER, T0)
     text = tgbot.stats_text(buyer.accounts.stats(T0 + 60, T0 - 3600), tgbot.PLANS, T0 + 60)
-    for part in ("💰 Money", "👤 Customers", "📄 Reports", "👥 Teams", "🤖 Claude",
-                 "Today: ₹200 · 1 payment", "Extra people 1 (₹200)", "People who can use the bot: 2",
-                 "1 team · 1 member besides the buyers · 1 extra person paid for", "Cost in 30 days: about ₹0"):
+    for part in ("💰 Money", "📄 Reports", "🤖 Claude", "Extra people: 1 (₹200)",
+                 "Total: 1 payment (₹200)", "Today: 0", "7 days: 0", "All time: 0", "Times: 1",
+                 "Cost: about ₹0.10"):
         assert part in text, part
+    for gone in ("👤 Customers", "👥 Teams"):
+        assert gone not in text
 
 
 def test_stats_and_plan_mention_teams(tmp_path):
@@ -323,8 +325,6 @@ def test_stats_and_plan_mention_teams(tmp_path):
     join(staff, invite_code(buyer))
     buyer.run(tgbot.plan_cmd)
     assert "Team: 2 of 4 people" in buyer.said[-1]
-    text = tgbot.stats_text(buyer.accounts.stats(T0, T0 - 3600), tgbot.PLANS)
-    assert "1 team · 1 member besides the buyers" in text
 
 
 def test_paying_for_a_person_leaves_an_open_plan_link_alone(tmp_path, clock):
@@ -353,3 +353,18 @@ def test_two_links_in_the_same_second_get_different_references(tmp_path, clock):
     buyer.tap("pay:essential")
     buyer.tap("team:person")
     assert len(refs) == 2 and len(set(refs)) == 2 and all(len(r) <= 40 for r in refs)
+
+
+def test_stats_list_each_customer_and_team_with_their_reports(tmp_path):
+    buyer, staff = chats(tmp_path, MEMBER)
+    join(staff, invite_code(buyer))
+    day = 24 * 3600
+    for who, at in ((BUYER, T0), (BUYER, T0 - 3 * day), (MEMBER, T0), (MEMBER, T0), (MEMBER, T0 - 20 * day),
+                    (99, T0 - 3 * day)):
+        buyer.accounts.record_report(who, at)
+    text = tgbot.stats_text(buyer.accounts.stats(T0 + 60, T0 - 60), tgbot.PLANS, T0 + 60)
+    lines = text.split("👥 Reports by customer (today · 7 days · all time)")[1].strip().splitlines()
+    assert lines[0].strip() == f"{BUYER} (team of 2): 3 · 4 · 5"
+    assert lines[1].strip() == f"{BUYER}: 1 · 2 · 2"
+    assert lines[2].strip() == f"{MEMBER}: 2 · 2 · 3"
+    assert lines[3].strip() == "99: 0 · 1 · 1"

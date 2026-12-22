@@ -25,7 +25,22 @@ def test_welcome_puts_the_menu_under_the_chat(tmp_path):
     c.run(tgbot.start)
     m = c.markups[-1]
     assert isinstance(m, ReplyKeyboardMarkup)
-    assert menu_texts(m) == [tgbot.MENU_REPORT, tgbot.MENU_CLEAR, tgbot.MENU_PLAN, tgbot.MENU_TEAM, tgbot.MENU_HELP]
+    assert menu_texts(m) == [tgbot.MENU_REPORT, tgbot.MENU_CLEAR, tgbot.MENU_PLAN, tgbot.MENU_TEAM,
+                             tgbot.MENU_HELP, tgbot.MENU_TERMS, tgbot.MENU_PRIVACY]
+
+
+def test_terms_are_optional_and_public_before_payment(tmp_path):
+    c = PayChat(tmp_path)
+    c.run(tgbot.start)
+    assert all("Customer agreement" not in text for text in c.said)
+    c.run(tgbot.on_menu, text=tgbot.MENU_TERMS)
+    text = c.said[-1]
+    assert len(text) < 4096
+    for phrase in ("Customer agreement", "Cancellation and refunds", "Report accuracy", "/privacy",
+                   "2 days (48 hours)", "zero or one report"):
+        assert phrase in text
+    c.run(tgbot.terms)
+    assert c.said[-1] == text and not c.rp.links
 
 
 def test_menu_make_report_works_like_the_command(tmp_path):
@@ -66,7 +81,8 @@ def tg_update(text: str) -> Update:
 
 def test_menu_taps_reach_the_menu_handler_before_the_password_handler():
     app = tgbot.build_app("123:abc", {OWNER})
-    for text, expected in [(tgbot.MENU_CLEAR, tgbot.on_menu), ("my-password", tgbot.on_text)]:
+    for text, expected in [(tgbot.MENU_CLEAR, tgbot.on_menu), (tgbot.MENU_PRIVACY, tgbot.on_menu),
+                           (tgbot.MENU_TERMS, tgbot.on_menu), ("my-password", tgbot.on_text)]:
         first = next(h for h in app.handlers[0] if h.check_update(tg_update(text)))
         assert first.callback is expected, text
 

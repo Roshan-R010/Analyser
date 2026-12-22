@@ -89,13 +89,14 @@ def test_stranger_is_refused_and_told_their_id():
     c = Chat(user_id=99, allowed=(7,))
     c.run(tgbot.on_text, text="hello")
     c.run(tgbot.start)
-    assert all("private" in s and "99" in s for s in c.said) and len(c.said) == 2
+    assert c.said[1] == tgbot.HELP
+    assert all("private" in s and "99" in s for s in (c.said[0], c.said[-1]))
 
 
 def test_nobody_allowed_until_configured():
     c = Chat(user_id=7, allowed=())
     c.run(tgbot.start)
-    assert "private" in c.said[0]
+    assert "private" in c.said[-1]
 
 
 def test_myid_works_for_anyone():

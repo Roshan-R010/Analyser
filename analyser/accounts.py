@@ -270,6 +270,11 @@ class Stats:
     extra_people: int = 0  # extra team members paid for, still valid
     people_with_access: int = 0  # buyers with a running plan plus their teams' members
     ai_30d: int = 0
+    ai_all: int = 0
+    # (buyer id, [(member id, (today, 7 days, all time)), ...] buyer first): every customer and team,
+    # most reports first
+    reports_by_customer: list[tuple[int, list[tuple[int, tuple[int, int, int]]]]] = field(default_factory=list)
+    money_all_by_plan: dict[str, tuple[int, int]] = field(default_factory=dict)  # plan id: (payments, rupees)
 
 class Accounts:
     def __init__(self, path: str | Path, plans: tuple[Plan, ...] = PLANS):
@@ -502,6 +507,23 @@ class Accounts:
 
     # ------------------------------------------------------------ owner's numbers
 
+    @staticmethod
+    def _reports_by_customer(c, today_start: int, week: int):
+        """Reports made today, in 7 days and all time, grouped by team (a member's count goes under their
+        buyer)."""
+        groups: dict[int, dict[int, tuple[int, int, int]]] = {}
+        for holder, who, today, seven, total in c.execute(
+                "select coalesce(m.buyer_id, r.tg_id), r.tg_id, sum(r.at >= ?), sum(r.at >= ?), count(*) "
+                "from reports r left join team_members m on m.member_id = r.tg_id group by r.tg_id",
+                (today_start, week)):
+            groups.setdefault(holder, {})[who] = (today, seven, total)
+        for buyer, member in c.execute("select buyer_id, member_id from team_members"):
+            groups.setdefault(buyer, {}).setdefault(member, (0, 0, 0))  # a member who has made none still shows
+            groups[buyer].setdefault(buyer, (0, 0, 0))
+        out = [(buyer, sorted(people.items(), key=lambda kv: (kv[0] != buyer, -kv[1][2], kv[0])))
+               for buyer, people in groups.items()]
+        return sorted(out, key=lambda g: (-sum(n[2] for _, n in g[1]), g[0]))
+
     def stats(self, now: int, today_start: int) -> Stats:
         """Counts for /stats. `today_start` is midnight today (India time); weeks and months are the
         last 7 and 30 days."""
@@ -557,7 +579,12 @@ class Accounts:
                 people_with_access=one("select count(*) from users where paid_until >= ?", (now,)) + one(
                     "select count(*) from team_members m join users u on u.tg_id = m.buyer_id "
                     "where u.paid_until >= ?", (now,)),
-                ai_30d=one("select count(*) from ai_reads where at >= ?", (month,)))
+                ai_30d=one("select count(*) from ai_reads where at >= ?", (month,)),
+                ai_all=one("select count(*) from ai_reads"),
+                reports_by_customer=self._reports_by_customer(c, today_start, week),
+                money_all_by_plan={plan: (n, paise // 100) for plan, n, paise in c.execute(
+                    "select coalesce(nullif(plan, ''), ?), count(*), coalesce(sum(amount), 0) from payment_links "
+                    "where state = 'paid' group by 1", (DEFAULT_PLAN,))})
 
     # ------------------------------------------------------------ payment links
 
