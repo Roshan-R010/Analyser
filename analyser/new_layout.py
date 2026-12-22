@@ -34,6 +34,7 @@ from analyser.profiles import load_profiles
 from analyser.readers.generic import ReaderOptions, read_statement
 from analyser.readers.layout import page_geometry, page_geometry_sets
 from analyser.readers.parallel import page_layouts
+from analyser.repair import repairable
 from analyser.unlock import open_statement
 from analyser.verify import VerifyResult, verify
 
@@ -107,9 +108,11 @@ def first_page_text(path: str | Path, password: str | None = None) -> str:
 
 
 def load_new_layout(path: str | Path, password: str | None = None, hint: LayoutHint | None = None,
-                    with_picture: bool = False) -> LoadedStatement | None:
+                    with_picture: bool = False, near_miss: bool = False) -> LoadedStatement | None:
     """Read with our banks' settings (no hint) or with Claude's column names (hint). The first reading
-    whose balances all add up wins; None when none does."""
+    whose balances all add up wins; None when none does. near_miss: when none does, the reading closest to
+    adding up (a few spots off, see repair.repairable), not added up, for step 2c to repair; None when
+    none is that close."""
     if hint is not None:
         base = hint.options()
         tries = [("claude", base)] + [("claude", opt) for _, opt in second_options(base)]
@@ -129,7 +132,7 @@ def load_new_layout(path: str | Path, password: str | None = None, hint: LayoutH
         if layouts is None:  # a short statement: each page parsed once here, for every setting
             sets = [page_geometry_sets(page, keys) for page in pdf.pages]
             layouts = {key: [s[k] for s in sets] for k, key in enumerate(keys)}
-        found = None
+        found, closest = None, None
         for how, opt in tries:
             try:
                 st = read_statement(pdf, bank, opt, geometries=layouts[(opt.y_tolerance, opt.use_text_flow)])
@@ -139,6 +142,9 @@ def load_new_layout(path: str | Path, password: str | None = None, hint: LayoutH
             if trusted(st, check):
                 found = st, check, how, opt
                 break
+            if near_miss and repairable(st, check) and (closest is None or len(check.breaks) < len(closest[1].breaks)):
+                closest = st, check, how, opt
+        found = found or closest
         if found is None:
             return None
         st, check, how, opt = found
@@ -156,7 +162,7 @@ def load_new_layout(path: str | Path, password: str | None = None, hint: LayoutH
         st.period_from, st.period_to = covering_period(st.period_from, st.period_to, st.transactions)
     return LoadedStatement(statement=st, check=check, file_name=Path(path).name, first_page_png=picture,
                            new_layout="claude" if hint is not None else f"pool:{how}",
-                           suggested_profile={"reader": reader_section(opt)}, header=header)
+                           suggested_profile={"reader": reader_section(opt)}, header=header, reader_options=opt)
 
 
 def fill_details(loaded: LoadedStatement, hint: LayoutHint) -> None:

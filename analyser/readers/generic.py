@@ -18,7 +18,16 @@ from datetime import timedelta
 from decimal import Decimal
 
 from analyser.model import ZERO, PrintedReturn, Statement, Transaction
-from analyser.readers.layout import Line, PageGeometry, Table, Word, find_table, page_geometry
+from analyser.readers.layout import (
+    HEADER_SECOND_LINE,
+    Line,
+    PageGeometry,
+    Table,
+    Word,
+    find_table,
+    is_heading_line,
+    page_geometry,
+)
 from analyser.readers.parse import amount_side, parse_amount, parse_date
 
 OPENING_PATTERNS = re.compile(r"\b(b/?f|brought forward|opening balance|balance forward)\b", re.I)
@@ -43,6 +52,16 @@ RETURNS_ROW = re.compile(
     r"(?P<type>inward|outward|i/?w|o/?w)?\s*(?:clg|clearing)?\s*(?P<cheque>\d{3,10})\s+"
     r"(?P<amount>[\d,]+(?:\.\d{1,2})?)\s+(?P<date>\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})\s+(?P<reason>[A-Za-z].*)$",
     re.I)
+
+
+# Our layout fixes, each with a switch. Always on in the bot; tools/try_2c.py turns one off to bring back
+# the failure it fixed, so step 2c (repair.py) can be tried on what a customer really sent.
+FIXES = {
+    "amounts_off_row": True,  # an amount printed a little lower or higher than its ruled row (BOB)
+    "lost_amounts": True,  # an amount no entry took, placed by the balances
+    "page_break_join": True,  # an entry cut by a page break put back together (Federal)
+    "date_from_value_date": True,  # a date cut short takes the rest from the value date beside it (Federal)
+}
 
 
 @dataclass
@@ -81,6 +100,9 @@ class ReaderOptions:
     heading_names: tuple[str, ...] = ()
     # Amounts are printed to one decimal (Union Bank: 96.76 shows as "96.8"); the balances are exact
     amounts_rounded: bool = False
+    # Leave out lines inside the table that are not entries: "Carried forward" / "Brought forward" and the
+    # column heading printed again. Second reading only (engine.SECOND_METHODS)
+    skip_marker_lines: bool = False
 
     @classmethod
     def from_profile(cls, raw: dict | None) -> "ReaderOptions":
@@ -153,6 +175,8 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
         if options.totals_per_section:
             page_texts.append("\n".join(ln.text for ln in geo.lines))
         found = find_table(geo, options.extra_columns, options.heading_names)
+        if found and table is not None and options.skip_marker_lines and _entries_above(geo, table, found):
+            found = None  # the heading printed again mid-page: this page carries on the table above it
         if found:
             for c in found.columns:
                 if c.field in options.fold_into_description:
@@ -166,10 +190,12 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
         carried: set[int] = set()
         if options.rows_split_across_pages and rows and rows[-1].page_no == page_no - 1:
             carried = _add_carried_over(geo, table, start_y, rows[-1])
-        page = _page_rows(geo, table, start_y, page_no, options.description_spills, lost)
+        page = _page_rows(geo, table, start_y, page_no, options.description_spills, lost,
+                          options.heading_names if options.skip_marker_lines else None)
         head = [ln for ln in page.head if id(ln) not in carried]
         if rows and rows[-1].page_no == page_no - 1:
-            joined = _join_at_page_break(rows, prev_tail, head, page.rows, table, options)
+            joined = (_join_at_page_break(rows, prev_tail, head, page.rows, table, options)
+                      if FIXES["page_break_join"] else None)
             if joined is None and (page.ruled or prev_ruled):  # as before: an amount no entry took is kept
                 lost.extend(_lost_amounts(prev_tail + head, table, page_no))
         elif head and page.ruled:
@@ -185,7 +211,8 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
         _add_row(st, row, options, lost)
     if _is_newest_first(st.transactions):
         st.transactions.reverse()
-    _place_lost_amounts(st, lost)
+    if FIXES["lost_amounts"]:
+        _place_lost_amounts(st, lost)
     if options.amounts_rounded or _looks_rounded(st.transactions):
         _fill_rounded_amounts(st.transactions)
     _read_printed_totals(pdf, st, options)
@@ -271,8 +298,12 @@ def _field_of(word: Word, table: Table, spills: bool) -> str | None:
 
 
 def _page_rows(geo: PageGeometry, table: Table, start_y: float, page_no: int,
-               spills: bool = False, lost: list[Lost] | None = None) -> PageRows:
+               spills: bool = False, lost: list[Lost] | None = None,
+               markers: tuple[str, ...] | None = None) -> PageRows:
+    """markers: leave out lines that are not entries (heading names as in ReaderOptions); None keeps all."""
     lines = [Line([w for w in ln.words]) for ln in geo.lines if ln.top > start_y]
+    if markers is not None:
+        lines = _without_markers(lines, table, markers)
     anchors = [ln for ln in lines if _is_anchor(ln.words, table)]
     if not anchors:
         return PageRows([], _loose(lines), [])
@@ -290,6 +321,41 @@ def _page_rows(geo: PageGeometry, table: Table, start_y: float, page_no: int,
         lost.extend(_lost_amounts([ln for ln in lines if id(ln) not in taken and id(ln) not in edges],
                                   table, page_no))
     return PageRows([_row_of(grp, table, page_no, spills) for grp in groups], head, tail, ruled)
+
+
+# "Carried forward 12,345.00", "Brought Fwd", "Balance b/f", "C/F": the running balance repeated at a break
+MARKER_LINE = re.compile(r"^\W*(?:balance\s+)?(?:(?:carried|brought)\s*(?:forward|fwd|over)|[bc]\s*/\s*f|"
+                         r"balance\s+(?:forward|fwd))\b", re.I)
+
+
+def _without_markers(lines: list[Line], table: Table, names: tuple[str, ...]) -> list[Line]:
+    """Lines inside the table that are not entries left out: a forward line, or the heading printed again
+    (and its wrapped second line just below it, which holds no figures). A line with a date in the date
+    column is an entry, whatever it says."""
+    out, heading_bottom = [], None
+    for ln in lines:
+        if _is_anchor(ln.words, table):
+            out.append(ln)
+            heading_bottom = None
+            continue
+        if MARKER_LINE.match(ln.text):
+            continue
+        if is_heading_line(ln.text, names):
+            heading_bottom = ln.bottom
+            continue
+        if heading_bottom is not None and ln.top - heading_bottom < HEADER_SECOND_LINE \
+                and not re.search(r"\d", ln.text):
+            heading_bottom = ln.bottom
+            continue
+        heading_bottom = None
+        out.append(ln)
+    return out
+
+
+def _entries_above(geo: PageGeometry, table: Table, found: Table) -> bool:
+    """Dated entries (by the table so far) above the heading found on this page: it is a repeated heading
+    in the middle of the table, not where the table starts."""
+    return any(_is_anchor(ln.words, table) for ln in geo.lines if ln.bottom < found.header_bottom)
 
 
 def _loose(lines: list[Line]) -> list[Line]:
@@ -344,19 +410,33 @@ def _join_at_page_break(rows: list[RawRow], tail: list[Line], head: list[Line], 
         return None
     ours = last.lines + tail
     spills = opt.description_spills
-    tries = [[ours + top]] + [[ours[:k], ours[k:] + top] for k in range(len(ours) - 1, 0, -1)]
-    for parts in tries:
-        made = [_row_of(part, table, last.page_no, spills, joined=True) for part in parts]
-        if not all(_complete(r, table, opt) for r in made):
-            continue
-        if by_balance and not _fits(made, before, after):
-            continue
-        if not by_balance and _adds_to_whole_amount(parts[-1], top, table, opt):
-            continue
-        rows[-1:] = made
-        if first:
-            next_rows.remove(first)
-        return True
+    rest = first.lines if first else []
+    # The next page's loose top lines may start with its own header block ("Page No.: 2", "Account Branch
+    # : ...") above the rest of the cut entry: all of them first, then without the topmost, one at a time.
+    # Only with balances to go by, which decide; the header lines left out stay where they were (unused).
+    # Only for an entry that is really broken: one that is whole and fits keeps today's reading
+    broken = not (all(_complete(r, table, opt) for r in as_is) and _fits(as_is, before, after))
+    skips = range(len(head) + 1) if by_balance and broken else range(1)
+    for skip in skips:
+        top_k = head[skip:] + rest
+        both = ours + top_k
+        # As one entry, or as two split within this page's lines (as always, tried first), then split
+        # inside the next page's top: the cut entry may end inside the next page's first entry (ruled pages
+        # group by band, so its rest lands in that band)
+        tries = ([[both]] + [[ours[:k], ours[k:] + top_k] for k in range(len(ours) - 1, 0, -1)]
+                 + ([[both[:k], both[k:]] for k in range(len(ours) + 1, len(both))] if broken else []))
+        for parts in tries:
+            made = [_row_of(part, table, last.page_no, spills, joined=True) for part in parts]
+            if not all(_complete(r, table, opt) for r in made):
+                continue
+            if by_balance and not _fits(made, before, after):
+                continue
+            if not by_balance and _adds_to_whole_amount(parts[-1], top_k, table, opt):
+                continue
+            rows[-1:] = made
+            if first:
+                next_rows.remove(first)
+            return True
     return None
 
 
@@ -457,7 +537,9 @@ def _groups_by_rules(lines: list[Line], anchors: list[Line], rules: list[float])
         b = band_of[id(ln)]
         # A line that starts above a rule but has its middle below it, in a band with no date (BOB: a
         # withdrawal printed lower than its row, across an extra rule inside that row), belongs above
-        if b not in groups and b is not None and b - 1 in groups and ln.top < rules[b - 1]:
+        if not FIXES["amounts_off_row"]:
+            pass
+        elif b not in groups and b is not None and b - 1 in groups and ln.top < rules[b - 1]:
             b -= 1
         # The same printed higher: only a line of amounts, crossing the rule below into a dated band
         elif (b not in groups and b is not None and b + 1 in groups and b < len(rules)
@@ -603,7 +685,7 @@ def _partial_date(row: RawRow):
 
 def _add_row(st: Statement, row: RawRow, opt: ReaderOptions, lost: list[Lost] | None = None) -> None:
     where = f"page {row.page_no}"
-    txn_date = _date(row, "date") or _partial_date(row)
+    txn_date = _date(row, "date") or (_partial_date(row) if FIXES["date_from_value_date"] else None)
     if txn_date is None:
         st.warnings.append(f"{where}: row without a readable date skipped: {_cell(row, 'description')[:60]!r}")
         return
@@ -652,6 +734,7 @@ def _add_row(st: Statement, row: RawRow, opt: ReaderOptions, lost: list[Lost] | 
         bank=st.bank,
         statement_no=st.statement_no,
         page_no=row.page_no,
+        row_top=row.top,
     ))
 
 

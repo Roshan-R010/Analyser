@@ -105,3 +105,43 @@ def test_newest_first_statements_are_joined_too():
     nxt = [row(2, older)]
     _join_at_page_break(rows, [], [line(40, debit="0.00")], nxt, TABLE, OPT)
     assert read(rows)[1] == CUT
+
+
+def page_header():
+    """Lines a statement prints at the top of every page, above the entries (HDFC, Axis)."""
+    return [Line([Word("Page", 5, 30, 10, 18), Word("No.:", 32, 50, 10, 18), Word("2", 52, 56, 10, 18)]),
+            Line([Word("Account", 5, 45, 22, 30), Word("Branch", 47, 80, 22, 30), Word(":", 82, 84, 22, 30),
+                  Word("MAIN", 86, 110, 22, 30), Word("ROAD", 112, 140, 22, 30), Word("CHENNAI", 320, 380, 22, 30),
+                  Word("600001", 420, 460, 22, 30), Word("Ph", 505, 520, 22, 30)])]
+
+
+def test_the_rest_of_a_cut_balance_below_the_next_pages_own_header_block():
+    got = join([line(790, date="01-11-2026", value_date="01-11-2026", description="UPIOUT", debit="500.00",
+                      balance="3,5")], head=page_header() + [line(40, balance="00.00")])
+    assert got[1] == CUT and len(got) == 3
+
+
+def test_the_rest_of_a_cut_date_below_the_next_pages_own_header_block():
+    got = join([line(790, date="01-11-", value_date="01-11-2026", description="UPIOUT", debit="500.00",
+                      balance="3,500.00")], head=page_header() + [line(40, date="2026")])
+    assert got[1] == CUT and len(got) == 3
+
+
+def test_amounts_alone_below_the_next_pages_header_block():
+    got = join([line(790, date="01-11-2026", value_date="01-11-2026", description="UPIOUT")],
+               head=page_header() + [line(40, debit="500.00", balance="3,500.00")])
+    assert got[1] == CUT and len(got) == 3
+
+
+def test_the_cut_off_balance_inside_the_next_pages_first_entry():
+    # Ruled pages group by band: the rest of the cut entry lands in the band of the next page's first entry
+    nxt_first = [line(40, balance="3,500.00"),
+                 line(52, date="02-11-2026", value_date="02-11-2026", description="NEFT", credit="200.00",
+                      balance="3,700.00")]
+    rows = [row(1, BEFORE), row(1, line(790, date="01-11-2026", value_date="01-11-2026", description="UPIOUT",
+                                         debit="500.00"))]
+    nxt = [row(2, *nxt_first), row(2, line(80, date="03-11-2026", value_date="03-11-2026", description="UPI",
+                                            debit="100.00", balance="3,600.00"))]
+    assert _join_at_page_break(rows, [], [], nxt, TABLE, OPT)
+    got = read(rows + nxt)
+    assert got[1] == CUT and got[2] == (date(2026, 11, 2), D("0"), D("200"), D("3700")) and len(got) == 4

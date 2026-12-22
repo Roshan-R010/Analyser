@@ -112,8 +112,10 @@ def test_notify_is_owner_only(tmp_path, monkeypatch):
     assert not c.pushed
 
 
-def test_the_welcome_says_unreadable_files_go_to_the_developer():
-    assert "developer" in tgbot.HELP
+def test_policy_explains_manual_review():
+    assert "full unlocked PDF" in tgbot.PRIVACY
+    assert "StatementSense operator" in tgbot.PRIVACY
+    assert "developer" not in tgbot.PRIVACY.lower()
 
 
 def test_save_unlocked_makes_a_copy_that_opens_without_a_password(tmp_path):

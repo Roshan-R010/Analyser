@@ -12,16 +12,33 @@ from analyser.combine import Account, combine
 from analyser.enrich import enrich
 from analyser.enrich.parties import PartyIndex
 from analyser.model import Statement, Transaction
-from analyser.sections.cashflow import CashflowSection, build_cashflow, total_daily_balances
+from analyser.sections.cashflow import (
+    CashflowSection,
+    build_cashflow,
+    total_daily_balances,
+)
 from analyser.sections.checks import Check, build_checks
 from analyser.sections.cheques import build_cheque_list
 from analyser.sections.flags import Flag, build_flags
 from analyser.sections.loans import LenderLoan, build_loans
 from analyser.sections.modes import ModeShare, build_mode_split
-from analyser.sections.parties import MonthParties, UnknownSection, build_month_parties, build_unknown
+from analyser.sections.parties import (
+    MonthParties,
+    UnknownSection,
+    build_month_parties,
+    build_unknown,
+)
 from analyser.sections.recurring import RecurringRow, build_recurring
 from analyser.sections.returns import ReturnsSection, build_returns
-from analyser.sections.suspicion import SuspiciousStatement, build_suspicion, check_by_hand_flag, suspicion_flag
+from analyser.sections.suspicion import (
+    SuspiciousStatement,
+    build_suspicion,
+    check_by_hand_flag,
+    check_pages,
+    gap_amount,
+    page_list,
+    suspicion_flag,
+)
 from analyser.verify import VerifyResult, verify
 
 
@@ -49,6 +66,19 @@ class Report:
     def borrower(self) -> str:
         names = [a.holder for a in self.accounts if a.holder]
         return names[0] if names else "Borrower"
+
+    @property
+    def to_check(self) -> list[dict]:
+        """Statements with entries our reader could not match to the balance before them (a reader gap,
+        never suspicious): page 1 says which pages to compare with the original, instead of "Verified"."""
+        out = []
+        for ls in self.statements:
+            if getattr(ls, "reader_gap", False):
+                c = ls.check
+                pages = check_pages(ls) or sorted({b.page_no for b in c.breaks})
+                out.append({"statement_no": ls.statement.statement_no, "breaks": len(c.breaks), "rows": c.rows_checked,
+                            "off_by": gap_amount(c), "pages": page_list(pages), "many_pages": len(pages) > 1})
+        return out
 
     @property
     def all_checks_ok(self) -> bool:

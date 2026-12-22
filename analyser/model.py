@@ -33,6 +33,7 @@ class Transaction:
     bank: str = ""
     statement_no: int = 0
     page_no: int = 0
+    row_top: float = 0.0  # where the entry starts on its page (points from the top): finds its words again
 
     @property
     def amount(self) -> Decimal:
@@ -86,3 +87,6 @@ class Statement:
     warnings: list[str] = field(default_factory=list)
     # Pages with an amount the reader saw but could not give to any entry (printed off its row)
     unplaced: list[int] = field(default_factory=list)
+    # Pages with entries printed in an unusual way that step 2c (repair.py) put back together: they add up,
+    # and the report asks for them to be checked against the PDF
+    repaired_pages: list[int] = field(default_factory=list)

@@ -384,3 +384,137 @@ class LayoutReader:
         except (StopIteration, ValueError, TypeError, AttributeError) as e:
             log.warning("Claude layout answer unusable: %s", type(e).__name__)
             return None
+
+
+# ---------------------------------------------------------------------------------------------- step 2c
+# A statement that mostly reads, with a few entries that don't add up because our reader put their words
+# together wrong (repair.py). Claude sees only those spots, hidden like the page above (amounts as 9s, words
+# as x, dates and Dr/Cr kept), each word numbered with the column it sits in, and says which words go where.
+# It never sees or gives a value: it only points at words that are already there.
+
+REPAIR_SYSTEM = """You fix how a bank statement reader put printed words together into entries.
+
+Each spot shows a few entries of a statement around one that does not add up (its balance does not follow
+from the entry before it). Every printed word is shown as [wN column] text, line by line, top to bottom,
+with the entry its line was read into (E1, E2, ...), "D1", "D2"... for a row the reader dropped (it found no
+full date or no amount in it: often an entry cut by a page break), or "loose" when no row took it. Amounts are shown as
+9s and other words as x, so you see only the shape of what is printed, never its value. Dates and Dr/Cr
+are shown as printed.
+
+Common ways a reader goes wrong:
+- an amount or balance printed a little lower or higher than its entry's line, so it was read into the
+  entry below or above, or left loose;
+- an entry cut by a page break: part of its date, amount or balance at the foot of one page and the rest
+  at the top of the next (the cut entry is then often a dropped row D1: move the missing part into it) (for example "01-NOV-" and "2026", or "9,99," and "999.99");
+- an amount printed slightly outside its column, so it was read as the wrong column;
+- a line that is not an entry (a page total, "carried forward", the heading again) read into an entry.
+
+For each spot answer with one of:
+- "moves": the words that are in the wrong place, each move saying which words (several words in one
+  move are joined into one word, in the order given), the entry they belong to and the column;
+- "normal": the words are where they belong and nothing looks out of place (the statement's own numbers
+  may simply not add up there);
+- "unsure": you cannot tell.
+
+A dropped row D is a real entry the reader threw away; the spot says why. When the part it is missing
+(the rest of its date, its amount) is a loose word, or a word read into the wrong row, move it into that
+D row, and when the part makes one word with a word already in D (the year of a cut date), list both in
+one move, in reading order. Compare with the other entries shown: they show what a complete entry looks
+like on this statement (for example a date printed over two lines).
+
+Rules: only move words that are shown in that spot; only into entries shown in that spot; never invent a
+word or a number; do not move a word that is already right. Use the column names exactly as shown.
+Words that make a whole entry no row took (its date, amount and balance all loose, often cut by a page
+break) go to the entry "NEW": the moves into NEW must include its date.
+
+Every answer is checked before it is used: the moved words are read again, and an answer is kept only
+if the balances then add up. A wrong answer is simply dropped and costs nothing. So when a fix is
+likely, give it rather than "unsure", and when you see more than one possible fix, give the most likely
+in "moves" and up to two others in "alternatives" (each a full list of moves). Say "normal" only when
+nothing in the spot looks out of place."""
+
+MOVES_SCHEMA = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "words": {"type": "array", "items": {"type": "integer"}},
+            "entry": {"type": "string"},
+            "column": {"type": "string"},
+        },
+        "required": ["words", "entry", "column"],
+        "additionalProperties": False,
+    },
+}
+
+REPAIR_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "spots": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "spot": {"type": "integer"},
+                    "verdict": {"type": "string", "enum": ["moves", "normal", "unsure"]},
+                    "why": {"type": "string"},
+                    "moves": MOVES_SCHEMA,
+                    "alternatives": {"type": "array", "items": MOVES_SCHEMA},
+                },
+                "required": ["spot", "verdict", "why", "moves", "alternatives"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["spots"],
+    "additionalProperties": False,
+}
+
+
+def hide_word(text: str) -> str | None:
+    """One printed word as Claude may see it: a date and Dr/Cr as printed, digits as 9, letters as x.
+    None if a real digit would be left outside a date (then nothing is sent)."""
+    side = re.search(r"(?<=\d)\(?(?:cr|dr)\)?\.?$", text, re.I)  # "1,234.00Cr": the side stays, like Dr/Cr words
+    head = text[:side.start()] if side else text
+    hidden = _hide(head, words=True) + (side.group() if side else "")
+    return None if re.search(r"[0-8]", DATE.sub("", hidden)) else hidden
+
+
+def _repair_reader_ask(self, text: str) -> dict | None:
+    """Ask Claude about the spots in `text` (built by repair.spots_text: already hidden). Counts as one
+    Claude reading. None on any failure: the statement is then reported as it was read."""
+    key = "repair:" + hashlib.sha256(text.encode()).hexdigest()
+    if key in self._seen:
+        return self._seen[key]
+    self.calls += 1
+    try:
+        response = self.client.beta.messages.create(
+            model=self.model,
+            max_tokens=8000,
+            betas=["server-side-fallback-2026-07-01"],
+            fallbacks="default",
+            system=REPAIR_SYSTEM,
+            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": REPAIR_SCHEMA}},
+            messages=[{"role": "user", "content": f"<spots>\n{text}\n</spots>"}],
+        )
+    except Exception as e:  # no credit, no network, bad key
+        log.warning("Claude repair call failed: %s", type(e).__name__)
+        return None
+    usage = getattr(response, "usage", None)
+    if usage is not None:
+        self.tokens_in += usage.input_tokens or 0
+        self.tokens_out += usage.output_tokens or 0
+        log.info("Claude repair call: %s tokens in, %s out", usage.input_tokens, usage.output_tokens)
+    if response.stop_reason != "end_turn":
+        log.warning("Claude repair call stopped: %s", response.stop_reason)
+        return None
+    try:
+        answer = json.loads(next(b.text for b in response.content if b.type == "text"))
+    except (StopIteration, ValueError, TypeError, AttributeError) as e:
+        log.warning("Claude repair answer unusable: %s", type(e).__name__)
+        return None
+    self._seen[key] = answer if isinstance(answer, dict) else None
+    return self._seen[key]
+
+
+LayoutReader.repair = _repair_reader_ask

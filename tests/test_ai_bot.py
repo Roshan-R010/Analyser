@@ -105,5 +105,5 @@ def test_the_layout_reader_starts_only_with_a_key(monkeypatch):
     assert reader is not None and reader.model == "claude-haiku-5-5"
 
 
-def test_help_says_new_banks_may_be_read_with_ai():
-    assert "AI" in tgbot.HELP
+def test_policy_explains_ai():
+    assert "Claude" in tgbot.PRIVACY

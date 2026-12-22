@@ -148,6 +148,8 @@ table.loantable tbody.lender.long { break-inside: auto; }
 .verdict.ok .vtitle { color: var(--good); }
 .verdict.bad { background: var(--critical-bg); border-color: #efc2c2; border-left-color: var(--critical); }
 .verdict.bad .vtitle { color: var(--critical); }
+.verdict.warn { background: var(--warning-bg); border-color: #ecd9a8; border-left-color: var(--warning-ink); }
+.verdict.warn .vtitle { color: var(--warning-ink); }
 .stats.small { margin-top: -4px; padding-top: 10px; border-top: 1px solid var(--line); gap: 48px; }
 .stats.small .mid { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 h2.sec { font-size: 11.5px; margin: 16px 0 6px; padding: 0 0 0 8px; border: 0; border-left: 3px solid var(--blue);

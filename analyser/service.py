@@ -52,9 +52,25 @@ def read_file(path: str | Path, password: str | None = None, layout_reader=None)
     settings, then with Claude naming the columns (layout_reader, when given: see new_layout); OK only
     when every balance adds up, else REJECTED, never put in a report."""
     outcome = _read_known(Path(path), password)
+    if outcome.status in (CHECK, SUSPICIOUS, REJECTED) and layout_reader is not None and outcome.loaded is not None:
+        outcome = _repaired_known(Path(path), password, outcome, layout_reader)
     if outcome.status != REJECTED:
         return outcome
     return _read_new_layout(Path(path), password, layout_reader) or outcome
+
+
+def _repaired_known(path: Path, password: str | None, outcome: FileOutcome, layout_reader) -> FileOutcome:
+    """Step 2c for a bank we know: a few entries that don't add up because of how they are printed.
+    Kept only where the moved words make the balances add up; the rest is judged as before (a statement
+    whose own numbers don't add up stays SUSPICIOUS: 2c never changes a number)."""
+    from analyser.repair import repair
+    if outcome.loaded.statement.bank == UNKNOWN:
+        return outcome
+    try:
+        result = repair(path, password, outcome.loaded, layout_reader)
+    except Exception:  # noqa: BLE001 - never worse than without it
+        return outcome
+    return _judge(path, result.loaded) if result.fixed else outcome
 
 
 def _read_new_layout(path: Path, password: str | None, layout_reader) -> FileOutcome | None:
@@ -84,9 +100,49 @@ def _read_new_layout(path: Path, password: str | None, layout_reader) -> FileOut
             return None
         hint = layout_reader.read(first_page_text(path, password))
         loaded = load_new_layout(path, password, hint, with_picture=True) if hint is not None else None
-        return done(loaded, CLAUDE_NOTE) if loaded is not None else None
+        if loaded is not None:
+            return done(loaded, CLAUDE_NOTE)
+        return _repaired_new(path, password, layout_reader, hint)
     except Exception:  # never worse than the plain refusal
         return None
+
+
+def _repaired_new(path: Path, password: str | None, layout_reader, hint) -> FileOutcome | None:
+    """Step 2c for a new layout that nearly reads: the closest reading (a few spots off), its spots
+    repaired by moving printed words. Adds up: a normal report. Still a few spots off: a report that
+    lists the pages to check (those entries are printed in an unusual way; it is never called
+    suspicious, since we cannot rule out our own reading of a layout we don't know)."""
+    from analyser.new_layout import (
+        CLAUDE_NOTE,
+        POOL_NOTE,
+        build_profile,
+        load_new_layout,
+    )
+    from analyser.repair import repair
+    tries = [load_new_layout(path, password, with_picture=True, near_miss=True)]
+    if hint is not None:
+        tries.append(load_new_layout(path, password, hint, with_picture=True, near_miss=True))
+    tries = [t for t in tries if t is not None]
+    if not tries:
+        return None
+    near = min(tries, key=lambda t: len(t.check.breaks))
+    result = repair(path, password, near, layout_reader, left_is_ours=True)
+    loaded = result.loaded
+    st = loaded.statement
+    if loaded is near:  # nothing kept: the spots left are still ours to show
+        st.unplaced = sorted(set(st.unplaced) | {b.page_no for b in loaded.check.breaks})
+    loaded.suggested_profile = build_profile(loaded) if loaded.check.ok else {}
+    note = CLAUDE_NOTE if loaded.new_layout == "claude" else POOL_NOTE
+    if loaded.check.ok:
+        return _ok(path, loaded, note)
+    if not loaded.reader_gap:
+        return None
+    when = f" · {st.period_from:%d %b %Y} to {st.period_to:%d %b %Y}" if st.period_from and st.period_to else ""
+    gaps = len(loaded.check.breaks)
+    return FileOutcome(CHECK, path.name,
+                       f"{st.bank.upper()}{when} · {len(st.transactions)} entries. {gaps} of them are printed in an "
+                       f"unusual way and could not be matched to the balance before them{_off_text(loaded)}; "
+                       "the report lists where." + _check_by_hand(loaded), loaded)
 
 
 def _ok(path: Path, loaded: LoadedStatement, note: str) -> FileOutcome:
@@ -119,7 +175,10 @@ def _read_known(path: Path, password: str | None) -> FileOutcome:
         return FileOutcome(UNREADABLE, path.name, str(exc))
     except Exception:  # a layout we cannot even start on must not take the front door down
         return FileOutcome(UNREADABLE, path.name, "This statement could not be read.")
+    return _judge(path, loaded)
 
+
+def _judge(path: Path, loaded: LoadedStatement) -> FileOutcome:
     st = loaded.statement
     pages = page_list(check_pages(loaded))
     to_check = f" Pages to check by hand: {pages}." if pages else ""

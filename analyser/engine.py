@@ -13,8 +13,9 @@ from dataclasses import dataclass, field, replace
 from itertools import combinations
 from pathlib import Path
 
-from analyser.detect import UNKNOWN, detect_bank, header_text
+from analyser.amount_shift import shift_amounts
 from analyser.details import read_details
+from analyser.detect import UNKNOWN, detect_bank, header_text
 from analyser.model import Statement
 from analyser.profiles import load_profiles
 from analyser.readers.generic import ReaderOptions, read_statement
@@ -38,6 +39,7 @@ class LoadedStatement:
     new_layout: str = ""
     suggested_profile: dict = field(default_factory=dict, repr=False)  # for the developer to check and save
     header: str = field(default="", repr=False)  # page 1's text above the table (new layouts: to build a profile)
+    reader_options: object = field(default=None, repr=False)  # the ReaderOptions it was read with (for 2c)
 
     @property
     def supported(self) -> bool:
@@ -65,7 +67,7 @@ class LoadedStatement:
         st = self.statement
         missed = set(st.unplaced) | {int(m.group(1)) for w in st.warnings
                                      if re.search(r"skipped|unreadable|no amount", w)
-                                     and (m := re.match(r"page (\d+):", w))}
+                                     and (m := re.match(r"page (\d+):", w))} | balances_out_of_step(st, self.check)
         # Only where the reader missed something on the same page (or the page before: a row lost at the
         # foot of a page breaks the first row of the next): an unrelated miss elsewhere excuses nothing
         return bool(self.check.breaks) and all(b.page_no in missed or b.page_no - 1 in missed
@@ -76,12 +78,40 @@ class LoadedStatement:
         return self.reportable and not self.check.ok and not self.reader_gap
 
 
+def balances_out_of_step(st, check) -> set[int]:
+    """Pages where the balances that don't add up are read one entry late or early: with every balance
+    on the run moved one entry up (or down), those entries add up. A bank does not print that; our reader
+    does, when a balance sits nearer the next row than its own (shaker balance_lower 0.9 on BOB page 7).
+    Such a page is our gap to look at, never a finding."""
+    tx = st.transactions
+    by_page: dict[int, list[int]] = {}
+    for b in check.breaks:
+        by_page.setdefault(b.page_no, []).append(b.index)
+
+    def adds_up(i: int, k: int) -> bool:
+        before, after = i - 1 + k, i + k
+        if not (0 <= before < len(tx) and 0 <= after < len(tx)):
+            return False
+        a, b = tx[before].balance, tx[after].balance
+        return a is not None and b is not None and a + tx[i].credit - tx[i].debit == b
+
+    out = set()
+    for page, idx in by_page.items():
+        if len(idx) < 2:
+            continue
+        # the run's two ends never add up either way (half on, half off): at least half the rest must
+        if any((n := sum(adds_up(i, k) for i in idx)) >= 2 and n * 2 >= len(idx) for k in (1, -1)):
+            out.add(page)
+    return out
+
+
 # Other ways of reading a page, tried when a statement does not add up: (what to call it, setting, value).
 # None of them touches a figure; they only change how the text on the page is put together.
 SECOND_METHODS = (
     ("overlapping text kept apart", "use_text_flow", True),
     ("spilled text put back", "description_spills", True),
     ("tighter line spacing", "y_tolerance", 1.5),
+    ("lines that are not entries left out", "skip_marker_lines", True),
 )
 
 
@@ -173,7 +203,9 @@ def load_statement(path: str | Path, password: str | None = None, statement_no: 
 
         def read(opt: ReaderOptions) -> Statement:
             fetch([key_of(opt)])
-            return read_statement(pdf, bank, opt, statement_no=statement_no, geometries=layouts[key_of(opt)])
+            st = read_statement(pdf, bank, opt, statement_no=statement_no, geometries=layouts[key_of(opt)])
+            shift_amounts(st)  # only does anything when the balances don't add up
+            return st
 
         st = read(options)
         check, how = verify(st), ""
@@ -192,5 +224,7 @@ def load_statement(path: str | Path, password: str | None = None, statement_no: 
     st.period_to = details.period_to or st.period_to
     if st.merged_sections > 1:
         st.period_from, st.period_to = covering_period(st.period_from, st.period_to, st.transactions)
+    used = replace(options, **{setting: value for name, setting, value in SECOND_METHODS
+                               if name in how.split(", ")}) if how else options
     return LoadedStatement(statement=st, check=check, file_name=Path(path).name, first_page_png=picture,
-                           second_reading=how)
+                           second_reading=how, reader_options=used)

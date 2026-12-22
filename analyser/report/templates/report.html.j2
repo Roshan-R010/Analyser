@@ -37,11 +37,24 @@
   <div class="vtext">
     {% for s in r.suspicious %}
     <p><b>Statement {{ s.statement_no }}: the numbers do not add up.</b>
-      {% if not s.breaks %}{% for p in s.problems %}{{ p }}. {% endfor %}{% endif %}</p>
+      {% if s.breaks %}{{ s.breaks }} of {{ s.rows }} {{ "entry does" if s.rows == 1 else "entries do" }} not add up{% if s.off_by %}, ₹{{ s.off_by|inr2 }} off in all{% endif %}: each is listed below under "Where it does not add up".
+      {% else %}{% for p in s.problems %}{{ p }}. {% endfor %}{% endif %}</p>
     {% if s.pages %}<p><b>Pages to check by hand: {{ s.pages }}</b></p>{% endif %}
     <ul>{% for w in s.what_might_be_wrong %}<li>{{ w }}</li>{% endfor %}</ul>
     {% endfor %}
     <p class="muted">The figures in this report are read from the statement as printed. Treat them with care until the original is checked.</p>
+  </div>
+</div>
+{% elif r.to_check %}
+<div class="verdict warn">
+  <div class="vtitle">{% for s in r.to_check %}Check {{ 'pages' if s.many_pages else 'page' }} {{ s.pages }}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>
+  <div class="vtext">
+    {% for s in r.to_check %}
+    <p>{% if r.statements|length > 1 %}<b>Statement {{ s.statement_no }}:</b> {% endif %}{{ s.breaks }} of {{ s.rows }}
+      {{ "entry is" if s.breaks == 1 else "entries are" }} printed in an unusual way and could not be matched to the
+      balance before {{ "it" if s.breaks == 1 else "them" }}{% if s.off_by %} (₹{{ s.off_by|inr2 }}){% endif %}.
+      Compare {{ "it" if s.breaks == 1 else "them" }} with the original statement. Every other balance adds up.</p>
+    {% endfor %}
   </div>
 </div>
 {% elif r.all_checks_ok %}
@@ -67,6 +80,11 @@
 {% for s in r.statements if s.second_reading %}
 <p class="note">Statement {{ s.statement.statement_no }} added up only with a second reading method ({{ s.second_reading }}).
 No figure was changed. Compare names and a few entries with the original.</p>
+{% endfor %}
+{% for s in r.statements if s.statement.repaired_pages %}
+<p class="note">Statement {{ s.statement.statement_no }}: some entries on {{ 'page' if s.statement.repaired_pages|length == 1 else 'pages' }}
+{{ s.statement.repaired_pages|join(', ') }} are printed in an unusual way. They were read again and their balances add up;
+compare them with the original.</p>
 {% endfor %}
 {% for s in r.statements if s.new_layout %}
 <p class="note">Statement {{ s.statement.statement_no }}: New bank layout, {{ 'set up with AI' if s.new_layout == 'claude' else 'read automatically' }}.
