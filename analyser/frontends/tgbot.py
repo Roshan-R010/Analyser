@@ -332,8 +332,26 @@ async def _with_progress(update: Update, doing: str, work):
 
 # ---------------------------------------------------------------- commands
 
+def who(user) -> str:
+    """A person as the owner sees them: name, @username and id."""
+    name, username = getattr(user, "full_name", ""), getattr(user, "username", "")
+    return " ".join(p for p in (name, f"@{username}" if username else "", f"(id {user.id})") if p)
+
+
+async def _tell_owner_if_new(update: Update, context: ContextTypes.DEFAULT_TYPE, how: str = "") -> None:
+    """The first /start of someone who is not the admin: the admin gets one message."""
+    data = context.application.bot_data
+    user, admin, accounts = update.effective_user, data.get("admin"), data.get("accounts")
+    if not (user and admin and accounts) or user.id == admin:
+        return
+    if accounts.first_visit(user.id, now()):
+        await _push(context.application.bot, admin, f"👋 New user: {who(user)}{how}")
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     args = getattr(context, "args", None) or []
+    joining = bool(args and args[0].startswith("join_"))
+    await _tell_owner_if_new(update, context, " (opened a team invite)" if joining else "")
     if args and args[0].startswith("join_"):  # an invite link to someone's team
         from analyser.frontends.team_bot import join_from_start
         await join_from_start(update, context, args[0][5:])
@@ -518,6 +536,11 @@ async def _settle(app, link) -> int | None:
                         f"from {link.payer}. It could not be added ({why}).")
         return None
     log.info("payment %s credited to %s", link.id, link.tg_id)
+    if data.get("admin") and link.payer != data["admin"]:
+        what = "Extra people" if credit.plan == PERSON else plan_of(credit.plan, _plans(data)).name
+        team = f" for team of {link.tg_id}" if link.payer != link.tg_id else ""
+        await _push(app.bot, data["admin"], f"💰 Payment: ₹{link.amount // 100:,}, {what}, from id {link.payer}"
+                    f"{team}." + (f" Plan until {date_text(credit.until)}." if credit.until else ""))
     for other in data["accounts"].links_of(link.tg_id):
         if (other.plan == PERSON) != (link.plan == PERSON):
             continue  # a plan payment leaves an open extra-person link alone, and the other way round
@@ -588,7 +611,12 @@ async def _check(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await reply(invite)
         return
     acc = data["accounts"].access(user_id, now())
-    if acc.active:
+    if acc.active and data["accounts"].links_of(user_id):  # a payment is open: say it hasn't come yet
+        await reply("Payment not received yet.\nJust paid? Give it a minute. I'll message you when it arrives.\n"
+                    f"Your current plan runs until {date_text(acc.paid_until)}"
+                    + ("; an upgrade starts as soon as it's paid." if is_upgrade(acc, now())
+                       else "; the new one starts after that."))
+    elif acc.active:
         await reply(f"✓ Plan active until {date_text(acc.paid_until)}.")
     else:
         await reply("Payment not received yet.\nJust paid? Give it a minute. I'll message you when it arrives.")
@@ -894,9 +922,9 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
             if password:
                 s.password = password  # the next statement of this borrower is probably locked with it too
             s.files.append(outcome)
-            if getattr(outcome.loaded, "new_layout", ""):
-                await _send_to_developer(update, context, path, password, outcome)  # so the bank gets a profile
-            mark = "⚠" if outcome.status == service.SUSPICIOUS else "✓"
+            if getattr(outcome.loaded, "new_layout", "") or outcome.status == service.CHECK:
+                await _send_to_developer(update, context, path, password, outcome)  # so the layout gets fixed
+            mark = "⚠" if outcome.status in (service.SUSPICIOUS, service.CHECK) else "✓"
             await update.effective_message.reply_text(f"{mark} {name}\n{outcome.message}", reply_markup=AFTER_STATEMENT)
         else:
             sent = await _send_to_developer(update, context, path, password, outcome)
@@ -917,7 +945,8 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
     admin = context.application.bot_data.get("admin")
     user_id = update.effective_user.id
     new_layout = getattr(outcome.loaded, "new_layout", "") if outcome.ok else ""
-    if not admin or admin == user_id or not (new_layout or outcome.status in (service.REJECTED, service.UNREADABLE)):
+    wanted = (service.REJECTED, service.UNREADABLE, service.CHECK)
+    if not admin or admin == user_id or not (new_layout or outcome.status in wanted):
         return False
     with path.open("rb") as fh:
         if fh.read(5) != b"%PDF-":  # not a PDF at all: nothing to add support for
@@ -931,6 +960,9 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
             caption = (f"Read automatically ({new_layout}) for {user_id}: every balance adds up.\n"
                        "Check it and add the attached file to analyser/readers/profiles/, so it reads at step 1."
                        if new_layout else
+                       f"Read with gaps for {user_id}: the report was made. Some amounts sit off their rows or "
+                       f"could not be read.\n{outcome.message[:300]}"
+                       if outcome.status == service.CHECK else
                        f"Unsupported statement from {user_id}\n{outcome.status}: {outcome.message[:300]}\n"
                        f"When it works, send: /notify {user_id}") + FORWARD_NOTE
             sent = [await context.bot.send_document(chat_id=admin, document=fh, filename=s.shown(path.name),

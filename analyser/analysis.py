@@ -21,7 +21,7 @@ from analyser.sections.modes import ModeShare, build_mode_split
 from analyser.sections.parties import MonthParties, UnknownSection, build_month_parties, build_unknown
 from analyser.sections.recurring import RecurringRow, build_recurring
 from analyser.sections.returns import ReturnsSection, build_returns
-from analyser.sections.suspicion import SuspiciousStatement, build_suspicion, suspicion_flag
+from analyser.sections.suspicion import SuspiciousStatement, build_suspicion, check_by_hand_flag, suspicion_flag
 from analyser.verify import VerifyResult, verify
 
 
@@ -64,7 +64,7 @@ def analyse(loaded: list) -> Report:
             t.statement_no = i
     accounts = combine([ls.statement for ls in loaded])
     account_checks = []
-    suspect = {id(ls.statement) for ls in loaded if ls.suspicious}
+    suspect = {id(ls.statement) for ls in loaded if not ls.check.ok}  # suspicious, or a gap our reader left
     for acc in accounts:
         # Joins are only worth checking between statements that each add up
         if len(acc.statements) > 1 and not any(id(st) in suspect for st in acc.statements):
@@ -90,6 +90,7 @@ def analyse(loaded: list) -> Report:
     report.flags = build_flags(tx, daily, returns, report.loans, notes, cashflow.total.avg_balance,
                                overdraft=any(acc.overdraft for acc in accounts))
     report.suspicious = build_suspicion(loaded)
-    report.flags[:0] = [Flag("high", suspicion_flag(s)) for s in report.suspicious]
+    report.flags[:0] = ([Flag("high", suspicion_flag(s)) for s in report.suspicious]
+                        + [Flag("watch", check_by_hand_flag(ls)) for ls in loaded if ls.reader_gap])
     report.checks = build_checks(report)
     return report

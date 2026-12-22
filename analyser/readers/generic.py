@@ -105,6 +105,15 @@ class CellLine:
     text: str
     x0: float
     x1: float
+    top: float = 0.0
+
+
+@dataclass
+class Lost:
+    """An amount on the page that no entry took (printed off its row): placed later by the balances."""
+    page_no: int
+    side: str  # "debit" or "credit"
+    value: Decimal
 
 
 @dataclass
@@ -124,6 +133,7 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
                    opening_after_first_rows=options.opening_after_first_rows)
     table: Table | None = None
     rows: list[RawRow] = []
+    lost: list[Lost] = []
     page_texts: list[str] = []
     for page_no, page in enumerate(pdf.pages, start=1):
         geo = geometries[page_no - 1] if geometries else page_geometry(page, options.y_tolerance, options.use_text_flow)
@@ -142,16 +152,17 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
             start_y = 0.0
         if options.rows_split_across_pages and rows and rows[-1].page_no == page_no - 1:
             _add_carried_over(geo, table, start_y, rows[-1])
-        rows.extend(_page_rows(geo, table, start_y, page_no, options.description_spills))
+        rows.extend(_page_rows(geo, table, start_y, page_no, options.description_spills, lost))
 
     if table is None:
         st.warnings.append("No transaction table found (format not supported yet)")
         return st
 
     for row in rows:
-        _add_row(st, row, options)
+        _add_row(st, row, options, lost)
     if _is_newest_first(st.transactions):
         st.transactions.reverse()
+    _place_lost_amounts(st, lost)
     if options.amounts_rounded or _looks_rounded(st.transactions):
         _fill_rounded_amounts(st.transactions)
     _read_printed_totals(pdf, st, options)
@@ -237,7 +248,7 @@ def _field_of(word: Word, table: Table, spills: bool) -> str | None:
 
 
 def _page_rows(geo: PageGeometry, table: Table, start_y: float, page_no: int,
-               spills: bool = False) -> list[RawRow]:
+               spills: bool = False, lost: list[Lost] | None = None) -> list[RawRow]:
     lines = [Line([w for w in ln.words]) for ln in geo.lines if ln.top > start_y]
     if not lines:
         return []
@@ -248,6 +259,9 @@ def _page_rows(geo: PageGeometry, table: Table, start_y: float, page_no: int,
     groups = _groups_by_rules(lines, anchors, geo.h_rules)
     if groups is None:
         groups = _groups_by_anchor(lines, anchors)
+    elif lost is not None:
+        taken = {id(ln) for grp in groups for ln in grp}
+        lost.extend(_lost_amounts([ln for ln in lines if id(ln) not in taken], table, page_no))
 
     bounds = {c.field: (c.x0, c.x1) for c in table.columns}
     rows = []
@@ -261,7 +275,7 @@ def _page_rows(geo: PageGeometry, table: Table, start_y: float, page_no: int,
                     per_field.setdefault(fld, []).append(w)
             for fld, ws in per_field.items():
                 cells.setdefault(fld, []).append(
-                    CellLine(" ".join(w.text for w in ws), ws[0].x0, ws[-1].x1))
+                    CellLine(" ".join(w.text for w in ws), ws[0].x0, ws[-1].x1, ln.top))
         rows.append(RawRow(cells=cells, bounds=bounds, page_no=page_no, top=grp[0].top))
     return rows
 
@@ -298,6 +312,14 @@ def _groups_by_rules(lines: list[Line], anchors: list[Line], rules: list[float])
     groups: dict[int, list[Line]] = {b: [] for b in anchor_bands}
     for ln in lines:
         b = band_of[id(ln)]
+        # A line that starts above a rule but has its middle below it, in a band with no date (BOB: a
+        # withdrawal printed lower than its row, across an extra rule inside that row), belongs above
+        if b not in groups and b is not None and b - 1 in groups and ln.top < rules[b - 1]:
+            b -= 1
+        # The same printed higher: only a line of amounts, crossing the rule below into a dated band
+        elif (b not in groups and b is not None and b + 1 in groups and b < len(rules)
+              and ln.bottom > rules[b] and _only_amounts(ln)):
+            b += 1
         if b in groups:
             groups[b].append(ln)
     return [groups[b] for b in sorted(groups)]
@@ -315,6 +337,75 @@ def _groups_by_anchor(lines: list[Line], anchors: list[Line]) -> list[list[Line]
                 break
             groups[-1].append(ln)
     return groups
+
+
+_AMOUNT = re.compile(r"^\(?-?[\d,]*\d\.\d{2}\)?(\(?(cr|dr)\)?)?$", re.I)  # a whole amount, paise included
+
+
+def _only_amounts(line: Line) -> bool:
+    return bool(line.words) and all(_AMOUNT.match(w.text) for w in line.words)
+
+
+def _lost_amounts(lines: list[Line], table: Table, page_no: int) -> list[Lost]:
+    """Amounts in the withdrawal / deposit columns on lines no entry took."""
+    out = []
+    for ln in lines:
+        for w in ln.words:
+            col = table.column_of(w)
+            if col and col.field in ("debit", "credit") and _AMOUNT.match(w.text):
+                value = parse_amount(w.text)
+                if value:
+                    out.append(Lost(page_no, col.field, abs(value)))
+    return out
+
+
+def _place_lost_amounts(st: Statement, lost: list[Lost]) -> None:
+    """Give each lost amount to the one entry that has no amount and whose balance needs exactly it.
+    An amount two entries could take, or none, stays lost: the balance check then shows the gap."""
+    tx = st.transactions
+    for item in list(lost):
+        fits = []
+        for i, t in enumerate(tx):
+            if t.debit or t.credit or t.balance is None or t.page_no != item.page_no:
+                continue
+            before = tx[i - 1].balance if i else st.opening_balance
+            if before is None:
+                continue
+            change = t.balance - before
+            if change == (-item.value if item.side == "debit" else item.value):
+                fits.append(t)
+        if len(fits) != 1:
+            continue
+        t = fits[0]
+        if item.side == "debit":
+            t.debit = item.value
+        else:
+            t.credit = item.value
+        lost.remove(item)
+        st.warnings[:] = [w for w in st.warnings if w != _no_amount_warning(t.page_no, t.date, t.description)]
+    st.unplaced = sorted({item.page_no for item in lost})
+
+
+def _no_amount_warning(page_no: int, when, description: str) -> str:
+    return f"page {page_no}: row with no amount on {when}: {description[:60]!r}"
+
+
+def _split_stacked(row: RawRow, lost: list[Lost] | None) -> None:
+    """Two whole amounts stacked in one withdrawal / deposit cell: the next entry's amount, printed
+    higher, ran into this one. Keep the one on this entry's date line; the other is placed later."""
+    date_lines = row.cells.get("date") or []
+    if not date_lines or lost is None:
+        return
+    anchor = date_lines[0].top
+    for fld in ("debit", "credit"):
+        lines = row.cells.get(fld) or []
+        if len(lines) < 2 or not all(_AMOUNT.match(ln.text) for ln in lines):
+            continue
+        keep = min(lines, key=lambda ln: abs(ln.top - anchor))
+        for ln in lines:
+            if ln is not keep and (value := parse_amount(ln.text)):
+                lost.append(Lost(row.page_no, fld, abs(value)))
+        row.cells[fld] = [keep]
 
 
 # ---------------------------------------------------------------- transactions
@@ -348,7 +439,7 @@ def _date(row: RawRow, fld: str):
     return parse_date(" ".join(lines)) or parse_date("".join(lines))
 
 
-def _add_row(st: Statement, row: RawRow, opt: ReaderOptions) -> None:
+def _add_row(st: Statement, row: RawRow, opt: ReaderOptions, lost: list[Lost] | None = None) -> None:
     where = f"page {row.page_no}"
     txn_date = _date(row, "date")
     if txn_date is None:
@@ -366,6 +457,7 @@ def _add_row(st: Statement, row: RawRow, opt: ReaderOptions) -> None:
             return
         debit, credit = (abs(amount), ZERO) if side == "dr" else (ZERO, abs(amount))
     else:
+        _split_stacked(row, lost)
         debit = parse_amount(_cell(row, "debit"))
         credit = parse_amount(_cell(row, "credit"))
         if debit is None or credit is None:
@@ -381,7 +473,7 @@ def _add_row(st: Statement, row: RawRow, opt: ReaderOptions) -> None:
         if not st.transactions and balance is not None and OPENING_PATTERNS.search(description):
             st.opening_balance = balance
             return
-        st.warnings.append(f"{where}: row with no amount on {txn_date}: {description[:60]!r}")
+        st.warnings.append(_no_amount_warning(row.page_no, txn_date, description))
 
     ref_no, cheque_no = _ref_and_cheque(_cell(row, "ref_no", ""), _cell(row, "cheque_no", ""), opt)
 

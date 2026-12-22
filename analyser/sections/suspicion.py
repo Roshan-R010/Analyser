@@ -13,6 +13,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 
+from analyser.fmt import inr
+
 
 MAX_FINDINGS = 8  # places listed per statement; the count of the rest is still shown
 MANY_BREAKS = 3  # this many broken rows (or a printed-total mismatch) makes it "highly" suspicious
@@ -24,6 +26,11 @@ def check_pages(loaded) -> list[int]:
     pages = {b.page_no for b in loaded.check.breaks}
     pages |= {int(m.group(1)) for w in loaded.statement.warnings if (m := re.match(r"page (\d+):", w))}
     return sorted(pages)
+
+
+def gap_amount(check) -> Decimal:
+    """How much the balances are off in all: each broken row's printed balance against what it should be."""
+    return sum((abs(b.printed - b.expected) for b in check.breaks if b.printed is not None), Decimal(0))
 
 
 def page_list(pages: list[int]) -> str:
@@ -66,6 +73,7 @@ class SuspiciousStatement:
     problems: list[str] = field(default_factory=list)  # printed totals / opening / closing that disagree
     what_might_be_wrong: list[str] = field(default_factory=list)
     pages: str = ""  # every page to check by hand, e.g. "3, 9-11"
+    off_by: Decimal = Decimal(0)  # the broken rows' differences, added up
 
     @property
     def more(self) -> int:
@@ -90,7 +98,7 @@ def build_suspicion(loaded: list) -> list[SuspiciousStatement]:
     """One entry for each statement that failed its check but was still readable."""
     out = []
     for ls in loaded:
-        if ls.check.ok:
+        if ls.check.ok or getattr(ls, "reader_gap", False):  # a gap our reader left is not a finding
             continue
         st, check = ls.statement, ls.check
         tx = st.transactions
@@ -126,14 +134,31 @@ def build_suspicion(loaded: list) -> list[SuspiciousStatement]:
             statement_no=st.statement_no, bank=st.bank, file_name=ls.file_name, rows=check.rows_checked,
             breaks=len(check.breaks), level="high" if high else "watch", findings=findings,
             problems=list(check.problems), what_might_be_wrong=notes,
-            pages=page_list(check_pages(ls))))
+            pages=page_list(check_pages(ls)), off_by=gap_amount(check)))
     return out
 
 
 
 def suspicion_flag(s: SuspiciousStatement) -> str:
     """The one line for the flags list."""
-    what = (f"{s.breaks} of {s.rows} entries do not follow from the balance before them" if s.breaks
+    off = f", ₹{inr(s.off_by)} off in all" if s.off_by else ""
+    what = (f"{s.breaks} of {s.rows} entries do not follow from the balance before them{off}" if s.breaks
             else "the bank's printed totals do not match the entries")
     where = f"; first at page {s.findings[0].page_no}, {s.findings[0].date:%d %b %Y}" if s.findings else ""
     return f"SUSPICIOUS: statement {s.statement_no} does not add up: {what}{where}"
+
+
+def check_by_hand_flag(ls) -> str:
+    """The one flags-list line for a statement our reader could not match in full: where to look, no verdict."""
+    st, breaks = ls.statement, ls.check.breaks
+    first = st.transactions[breaks[0].index] if breaks else None
+    at = f"; first at page {first.page_no}, {first.date:%d %b %Y}" if first else ""
+    pages = page_list(check_pages(ls))
+    return (f"Statement {st.statement_no}: {len(breaks)} of {ls.check.rows_checked} entries could not be matched "
+            f"to the balance before them{_off(ls.check)}{at}. Check {'page' if ',' not in pages and '-' not in pages else 'pages'} "
+            f"{pages} against the original.")
+
+
+def _off(check) -> str:
+    amount = gap_amount(check)
+    return f" (₹{inr(amount)} in all)" if amount else ""

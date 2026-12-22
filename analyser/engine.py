@@ -8,6 +8,7 @@ Front doors (command line now, website and WhatsApp later) only call these.
 from __future__ import annotations
 
 import io
+import re
 from dataclasses import dataclass, field, replace
 from itertools import combinations
 from pathlib import Path
@@ -56,8 +57,23 @@ class LoadedStatement:
         return len(c.breaks) <= max(MAX_SUSPECT_BREAKS, c.rows_checked // 5)
 
     @property
+    def reader_gap(self) -> bool:
+        """Readable, but it does not add up and the reader itself missed something (an amount it could not
+        place, a row it could not read): the gap is ours to look at, not a finding about the statement."""
+        if self.check.ok or not self.reportable:
+            return False
+        st = self.statement
+        missed = set(st.unplaced) | {int(m.group(1)) for w in st.warnings
+                                     if re.search(r"skipped|unreadable|no amount", w)
+                                     and (m := re.match(r"page (\d+):", w))}
+        # Only where the reader missed something on the same page (or the page before: a row lost at the
+        # foot of a page breaks the first row of the next): an unrelated miss elsewhere excuses nothing
+        return bool(self.check.breaks) and all(b.page_no in missed or b.page_no - 1 in missed
+                                                for b in self.check.breaks)
+
+    @property
     def suspicious(self) -> bool:
-        return self.reportable and not self.check.ok
+        return self.reportable and not self.check.ok and not self.reader_gap
 
 
 # Other ways of reading a page, tried when a statement does not add up: (what to call it, setting, value).

@@ -84,3 +84,5 @@ class Statement:
     printed_returns: list[PrintedReturn] = field(default_factory=list)
     # Anything the reader could not read cleanly (shown in the report, never hidden)
     warnings: list[str] = field(default_factory=list)
+    # Pages with an amount the reader saw but could not give to any entry (printed off its row)
+    unplaced: list[int] = field(default_factory=list)

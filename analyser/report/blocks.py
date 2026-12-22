@@ -121,7 +121,8 @@ def suspicion_page(report) -> dict:
                 cell(inr2(f.difference) if f.difference is not None else "–", cls="n warn")]})
         more = f"+{s.more} more not listed" if s.more else ""
         title = f"Statement {s.statement_no} · {s.file_name}" if s.file_name else f"Statement {s.statement_no}"
-        sub = (_count(s.breaks, "entry", "entries") + " out of " + str(s.rows) + " do not add up") if s.breaks \
+        sub = (_count(s.breaks, "entry", "entries") + " out of " + str(s.rows) + " do not add up"
+               + (f", ₹{inr2(s.off_by)} off in all" if s.off_by else "")) if s.breaks \
             else " · ".join(s.problems)
         blocks.append({"title": title, "subline": sub, "right": more, "bad": True, "rows": rows})
     return {"cols": columns, "blocks": [b for b in blocks if b["rows"]]}

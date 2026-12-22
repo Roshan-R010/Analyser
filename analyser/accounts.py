@@ -66,6 +66,10 @@ create table if not exists team_members (  -- people who use their buyer's plan 
     joined_at integer not null
 );
 create index if not exists members_by_buyer on team_members (buyer_id);
+create table if not exists visitors (  -- everyone who has started the bot, so the owner hears of each once
+    tg_id      integer primary key,
+    first_seen integer not null
+);
 """
 
 
@@ -284,6 +288,10 @@ class Accounts:
                 if column not in cols:
                     c.execute(f"alter table {table} add column {column} {kind}")
             c.execute("create index if not exists reports_by_holder on reports (holder, at)")
+            # People known from before visitors were kept are not new (first_seen 0: unknown)
+            for table, column in (("users", "tg_id"), ("payment_links", "tg_id"),
+                                  ("team_members", "member_id"), ("reports", "tg_id")):
+                c.execute(f"insert or ignore into visitors (tg_id, first_seen) select distinct {column}, 0 from {table}")
         try:
             self.path.chmod(0o600)  # only the bot's own user reads who paid (no effect on Windows)
         except OSError:
@@ -311,6 +319,12 @@ class Accounts:
             return c.execute(sql, args).fetchall()
 
     # ------------------------------------------------------------ access
+
+    def first_visit(self, tg_id: int, now: int) -> bool:
+        """Note that this person started the bot. True only the first time ever."""
+        with self._write() as c:
+            return c.execute("insert or ignore into visitors (tg_id, first_seen) values (?, ?)",
+                             (tg_id, now)).rowcount == 1
 
     def access(self, tg_id: int, now: int) -> Access:
         """The plan this person uses: their team's (their buyer's), or their own."""

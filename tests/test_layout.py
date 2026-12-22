@@ -157,3 +157,26 @@ def test_a_page_lets_go_of_its_letters_once_read():
 
     geo = page_geometry(Page())
     assert closed and geo.words[0].text == "Balance"
+
+
+def _line_h(top, bottom, text):
+    return Line([Word(text, 0, 10, top, bottom)])
+
+
+def test_an_amount_straddling_a_rule_inside_its_row_stays_with_the_row():
+    # BOB (TRAN DATE / NARRATION layout): withdrawals print ~6 points below their row's date and balance,
+    # and some rows have an extra rule part-way down. The amount starts above that rule; its middle is
+    # below it, in a strip that has no date of its own. It belongs to the row above, not nowhere.
+    date1 = _line_h(526.7, 537.1, "01/12/2025 RTGS 45,48,652.65Cr")
+    amount = _line_h(532.3, 542.3, "10,00,000.00")
+    date2 = _line_h(555.7, 566.1, "01/12/2025 RTGS 55,48,652.65Cr")
+    groups = _groups_by_rules([date1, amount, date2], [date1, date2], [526.0, 536.7, 542.5, 555.0, 581.9])
+    assert [[l.text for l in g] for g in groups] == [[date1.text, amount.text], [date2.text]]
+
+
+def test_a_line_wholly_inside_a_dateless_band_is_still_left_out():
+    date1 = _line_h(100, 110, "01/12/2025 A")
+    footer = _line_h(125, 133, "Page 1 of 24")  # starts below the rule: not part of the row above
+    date2 = _line_h(150, 160, "02/12/2025 B")
+    groups = _groups_by_rules([date1, footer, date2], [date1, date2], [98.0, 120.0, 140.0, 148.0, 170.0])
+    assert [[l.text for l in g] for g in groups] == [[date1.text], [date2.text]]

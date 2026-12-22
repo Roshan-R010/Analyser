@@ -512,7 +512,8 @@ def test_a_payment_that_would_be_a_second_plan_is_not_added_and_the_owner_is_tol
     assert acc.plan == "essential" and acc.reports_left == 60
     to_owner = [t for who, t, _ in c.pushed if who == OWNER]
     to_me = " ".join(c.said[-2:] + [t for who, t, _ in c.pushed if who == ME])
-    assert to_owner and "refund" in to_owner[0].lower() and str(ME) in to_owner[0]
+    refund = [t for t in to_owner if "refund" in t.lower()]
+    assert refund and str(ME) in refund[0]
     assert "refund" in to_me.lower()
 
 
@@ -641,3 +642,71 @@ def test_a_message_while_the_report_is_being_made_says_wait(tmp_path):
     _making_report(c)
     c.run(tgbot.on_text, text="hi")
     assert c.said == [tgbot.REPORT_BUSY]
+
+
+# ---------------------------------------------------------------- the owner hears about new people and payments
+
+def _to_owner(c):
+    return [t for who, t, _ in c.pushed if who == OWNER]
+
+
+def test_the_owner_is_told_once_when_someone_new_starts_the_bot(tmp_path):
+    c = PayChat(tmp_path)
+    c.app.bot_data["admin"] = OWNER
+    c.user.full_name, c.user.username = "Asha Rao", "asha"
+    c.run(tgbot.start)
+    c.run(tgbot.start)
+    told = _to_owner(c)
+    assert len(told) == 1, "only the first /start"
+    assert "new" in told[0].lower() and str(ME) in told[0] and "Asha Rao" in told[0] and "@asha" in told[0]
+
+
+def test_the_owner_starting_the_bot_is_not_news(tmp_path):
+    c = PayChat(tmp_path, user_id=OWNER)
+    c.app.bot_data["admin"] = OWNER
+    c.run(tgbot.start)
+    assert not _to_owner(c)
+
+
+def test_people_who_already_paid_are_not_new_after_an_update(tmp_path):
+    accounts = Accounts(tmp_path / "users.db")
+    accounts.extend(ME, 30, T0, plan="essential")
+    c = PayChat(tmp_path, accounts=Accounts(tmp_path / "users.db"))
+    c.app.bot_data["admin"] = OWNER
+    c.run(tgbot.start)
+    assert not _to_owner(c)
+
+
+def test_the_owner_is_told_about_each_payment_once(tmp_path):
+    c = PayChat(tmp_path)
+    c.app.bot_data["admin"] = OWNER
+    c.tap("pay:essential")
+    c.rp.pay("plink_1")
+    asyncio.run(tgbot.check_payments(c.app))
+    asyncio.run(tgbot.check_payments(c.app))
+    c.tap("check")
+    told = [t for t in _to_owner(c) if "₹" in t]
+    assert len(told) == 1
+    assert "₹1,999" in told[0] and "Essential" in told[0] and str(ME) in told[0]
+
+
+def test_a_payment_the_owner_is_told_about_from_i_ve_paid_too(tmp_path):
+    c = PayChat(tmp_path)
+    c.app.bot_data["admin"] = OWNER
+    c.tap("pay:starter")
+    c.rp.pay("plink_1")
+    c.tap("check")
+    told = [t for t in _to_owner(c) if "₹" in t]
+    assert len(told) == 1 and "₹899" in told[0] and "Starter" in told[0]
+
+
+def test_ive_paid_without_paying_during_a_running_plan_says_not_received(tmp_path):
+    """A 1-day grant is in the renew window, so a plan can be bought. Tapping I've paid before paying
+    must not answer "Plan active", which reads as if the payment went through."""
+    c = PayChat(tmp_path)
+    c.accounts.extend(ME, 1, T0, plan="starter")
+    c.tap("pay:starter")
+    c.tap("check")
+    assert "not received yet" in c.said[-1].lower()
+    assert tgbot.date_text(T0 + DAY) in c.said[-1], "and when the current plan ends"
+    assert "✓" not in c.said[-1]

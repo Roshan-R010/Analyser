@@ -90,6 +90,9 @@ def write_csv(ls: LoadedStatement) -> Path:
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):  # a Windows console without "₹" prints "?" instead of crashing
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     ap = argparse.ArgumentParser(description="Bank statement analysis report")
     ap.add_argument("pdfs", type=Path, nargs="+", help="statement PDFs of one borrower")
     ap.add_argument("--password", help="password for the PDF(s)")

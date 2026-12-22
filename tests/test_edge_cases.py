@@ -221,3 +221,13 @@ def test_mode_rules(desc, mode):
 def test_name_key_ignores_spacing_punctuation_and_company_suffix():
     assert name_key("BRIGHT AUTOMATIONS") == name_key("BRIGHTAUTOMATIONS") == name_key("Bright Automations Pvt. Ltd.")
     assert name_key("") == "" and name_key("PVT LTD") != "x"
+
+
+def test_bob_account_number_in_both_of_its_layouts():
+    import yaml
+    from analyser.profiles import PROFILE_DIR
+    raw = yaml.safe_load((PROFILE_DIR / "bob.yaml").read_text(encoding="utf-8"))
+    old = read_details("Account Number IFSC Code\n12345678901234 BARB0ABCDEF\n", raw)
+    new = read_details("Customer Id: UAX000000 Account No: 123XXXXXXXX456\nBranch Name: SOMEWHERE\n", raw)
+    assert old.account_no == "12345678901234"
+    assert new.account_no == "123XXXXXXXX456", "the TRAN DATE / NARRATION layout masks the middle digits"

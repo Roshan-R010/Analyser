@@ -13,13 +13,14 @@ from pathlib import Path
 
 from analyser.engine import UNKNOWN, LoadedStatement, UnknownFormat, load_statement
 from analyser.fmt import inr
-from analyser.sections.suspicion import check_pages, page_list
+from analyser.sections.suspicion import check_pages, gap_amount, page_list
 from analyser.unlock import PasswordRequired, StatementError, WrongPassword
 
 UNKNOWN_FORMAT_MESSAGE = ("This statement format does not exist in our system yet (the bank or its layout is not "
                           "supported), so it was left out.")
 
 OK, SUSPICIOUS = "ok", "suspicious"
+CHECK = "check"  # readable, but our reader left a gap: reported (never as suspicious), PDF to the developer
 NEEDS_PASSWORD, WRONG_PASSWORD, UNREADABLE, REJECTED = "needs_password", "wrong_password", "unreadable", "rejected"
 
 
@@ -33,7 +34,7 @@ class FileOutcome:
     @property
     def ok(self) -> bool:
         """The statement can go into a report (a suspicious one too: the report says so)."""
-        return self.status in (OK, SUSPICIOUS)
+        return self.status in (OK, SUSPICIOUS, CHECK)
 
 
 @dataclass
@@ -95,6 +96,16 @@ def _ok(path: Path, loaded: LoadedStatement, note: str) -> FileOutcome:
                                       f"adds up.\n{note}", loaded)
 
 
+def _off_text(loaded: LoadedStatement) -> str:
+    amount = gap_amount(loaded.check)
+    return f" (₹{inr(amount)} off in all)" if amount else ""
+
+
+def _check_by_hand(loaded: LoadedStatement) -> str:
+    pages = check_pages(loaded)
+    return f" Check {'page' if len(pages) == 1 else 'pages'} {page_list(pages)} by hand." if pages else ""
+
+
 def _read_known(path: Path, password: str | None) -> FileOutcome:
     try:
         loaded = load_statement(path, password, with_picture=True, known_only=True)
@@ -120,9 +131,16 @@ def _read_known(path: Path, password: str | None) -> FileOutcome:
                 if loaded.second_reading else "")
         return FileOutcome(OK, path.name, f"{bank} · {st.period_from:%d %b %Y} to {st.period_to:%d %b %Y} · "
                                           f"{len(st.transactions)} entries, every balance adds up." + note, loaded)
+    if loaded.reader_gap:
+        gaps = len(loaded.check.breaks)
+        return FileOutcome(CHECK, path.name,
+                           f"{st.bank.upper()} · {st.period_from:%d %b %Y} to {st.period_to:%d %b %Y} · "
+                           f"{len(st.transactions)} entries. {gaps or 'A few'} of them could not be matched to the "
+                           f"balance before them{_off_text(loaded)}; the report lists where." + _check_by_hand(loaded), loaded)
     if loaded.suspicious:
         return FileOutcome(SUSPICIOUS, path.name,
-                           "The balances in this statement do not add up, so it will be marked SUSPICIOUS in the "
+                           f"The balances in this statement do not add up{_off_text(loaded)}, so it will be "
+                           "marked SUSPICIOUS in the "
                            "report, with the places where it breaks. It may have been edited." + to_check, loaded)
     if not st.transactions:
         return FileOutcome(REJECTED, path.name, UNKNOWN_FORMAT_MESSAGE, loaded)
