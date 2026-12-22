@@ -14,6 +14,7 @@ from __future__ import annotations
 import bisect
 import re
 from dataclasses import dataclass, field
+from datetime import timedelta
 from decimal import Decimal
 
 from analyser.model import ZERO, PrintedReturn, Statement, Transaction
@@ -122,6 +123,16 @@ class RawRow:
     bounds: dict[str, tuple[float, float]]  # field -> column's left and right edge
     page_no: int
     top: float
+    lines: list[Line] = field(default_factory=list, repr=False)
+    joined: bool = False  # put together from the foot of one page and the top of the next
+
+
+@dataclass
+class PageRows:
+    rows: list[RawRow]
+    head: list[Line]  # lines at the top of the page, before its first entry (no footer, no page count)
+    tail: list[Line]  # lines at the foot of the page that no entry took (ruled pages)
+    ruled: bool = False  # entries were told apart by ruled lines
 
 
 def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = None,
@@ -134,6 +145,8 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
     table: Table | None = None
     rows: list[RawRow] = []
     lost: list[Lost] = []
+    prev_tail: list[Line] = []
+    prev_ruled = False
     page_texts: list[str] = []
     for page_no, page in enumerate(pdf.pages, start=1):
         geo = geometries[page_no - 1] if geometries else page_geometry(page, options.y_tolerance, options.use_text_flow)
@@ -150,9 +163,19 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
             continue  # no table seen yet (cover page, summary page)
         else:
             start_y = 0.0
+        carried: set[int] = set()
         if options.rows_split_across_pages and rows and rows[-1].page_no == page_no - 1:
-            _add_carried_over(geo, table, start_y, rows[-1])
-        rows.extend(_page_rows(geo, table, start_y, page_no, options.description_spills, lost))
+            carried = _add_carried_over(geo, table, start_y, rows[-1])
+        page = _page_rows(geo, table, start_y, page_no, options.description_spills, lost)
+        head = [ln for ln in page.head if id(ln) not in carried]
+        if rows and rows[-1].page_no == page_no - 1:
+            joined = _join_at_page_break(rows, prev_tail, head, page.rows, table, options)
+            if joined is None and (page.ruled or prev_ruled):  # as before: an amount no entry took is kept
+                lost.extend(_lost_amounts(prev_tail + head, table, page_no))
+        elif head and page.ruled:
+            lost.extend(_lost_amounts(head, table, page_no))
+        rows.extend(page.rows)
+        prev_tail, prev_ruled = page.tail, page.ruled
 
     if table is None:
         st.warnings.append("No transaction table found (format not supported yet)")
@@ -248,53 +271,173 @@ def _field_of(word: Word, table: Table, spills: bool) -> str | None:
 
 
 def _page_rows(geo: PageGeometry, table: Table, start_y: float, page_no: int,
-               spills: bool = False, lost: list[Lost] | None = None) -> list[RawRow]:
+               spills: bool = False, lost: list[Lost] | None = None) -> PageRows:
     lines = [Line([w for w in ln.words]) for ln in geo.lines if ln.top > start_y]
-    if not lines:
-        return []
     anchors = [ln for ln in lines if _is_anchor(ln.words, table)]
     if not anchors:
-        return []
+        return PageRows([], _loose(lines), [])
 
     groups = _groups_by_rules(lines, anchors, geo.h_rules)
+    ruled = groups is not None
     if groups is None:
         groups = _groups_by_anchor(lines, anchors)
-    elif lost is not None:
-        taken = {id(ln) for grp in groups for ln in grp}
-        lost.extend(_lost_amounts([ln for ln in lines if id(ln) not in taken], table, page_no))
+    taken = {id(ln) for grp in groups for ln in grp}
+    first_top, last_top = groups[0][0].top, groups[-1][-1].top
+    head = _loose([ln for ln in lines if id(ln) not in taken and ln.top < first_top])
+    tail = _loose([ln for ln in lines if id(ln) not in taken and ln.top > last_top])
+    if lost is not None:  # the top and foot of the page are handled where pages are joined
+        edges = {id(ln) for ln in head + tail}
+        lost.extend(_lost_amounts([ln for ln in lines if id(ln) not in taken and id(ln) not in edges],
+                                  table, page_no))
+    return PageRows([_row_of(grp, table, page_no, spills) for grp in groups], head, tail, ruled)
 
+
+def _loose(lines: list[Line]) -> list[Line]:
+    """Lines at a page's edge that may be part of an entry: not a footer, page count or total."""
+    out = []
+    for ln in lines:
+        if STOP_PATTERNS.search(ln.text):
+            break
+        out.append(ln)
+    return out
+
+
+def _row_of(lines: list[Line], table: Table, page_no: int, spills: bool = False, joined: bool = False) -> RawRow:
+    cells: dict[str, list[CellLine]] = {}
+    for ln in lines:
+        per_field: dict[str, list[Word]] = {}
+        for w in ln.words:
+            fld = _field_of(w, table, spills)
+            if fld:
+                per_field.setdefault(fld, []).append(w)
+        for fld, ws in per_field.items():
+            cells.setdefault(fld, []).append(CellLine(" ".join(w.text for w in ws), ws[0].x0, ws[-1].x1, ln.top))
     bounds = {c.field: (c.x0, c.x1) for c in table.columns}
-    rows = []
-    for grp in groups:
-        cells: dict[str, list[CellLine]] = {}
-        for ln in grp:
-            per_field: dict[str, list[Word]] = {}
-            for w in ln.words:
-                fld = _field_of(w, table, spills)
-                if fld:
-                    per_field.setdefault(fld, []).append(w)
-            for fld, ws in per_field.items():
-                cells.setdefault(fld, []).append(
-                    CellLine(" ".join(w.text for w in ws), ws[0].x0, ws[-1].x1, ln.top))
-        rows.append(RawRow(cells=cells, bounds=bounds, page_no=page_no, top=grp[0].top))
-    return rows
+    return RawRow(cells=cells, bounds=bounds, page_no=page_no, top=lines[0].top if lines else 0.0,
+                  lines=list(lines), joined=joined)
 
 
-def _add_carried_over(geo: PageGeometry, table: Table, start_y: float, last: RawRow) -> None:
+# ---------------------------------------------------------------- an entry cut by a page break
+
+_MONEY_FIELDS = ("debit", "credit", "amount", "balance")
+
+
+def _join_at_page_break(rows: list[RawRow], tail: list[Line], head: list[Line], next_rows: list[RawRow],
+                        table: Table, opt: ReaderOptions) -> bool | None:
+    """A page break cuts at most one entry: the last of a page and the top of the next. Try that entry put
+    back together (lines left at the page's foot, the next page's loose top lines, and its first entry if
+    that one does not read whole), as one entry or as two. A joined version is used only when every entry
+    it makes is complete and follows from the balances around it while the cut one does not. Changes
+    `rows` and `next_rows` in place; True when it joined, None when it left them as they were."""
+    last = rows[-1]
+    first = next_rows[0] if next_rows and not _complete(next_rows[0], table, opt) else None
+    top = head + (first.lines if first else [])
+    if not top and not tail:
+        return None
+    before = rows[-2] if len(rows) > 1 else None
+    after = next((r for r in next_rows if r is not first), None)
+    as_is = [last] + ([first] if first else [])
+    by_balance = _has_balance(before) or _has_balance(after)
+    if by_balance and not tail and all(_complete(r, table, opt) for r in as_is) and _fits(as_is, before, after):
+        return None
+    if not by_balance and _complete(last, table, opt) and not tail and not first:
+        return None
+    ours = last.lines + tail
+    spills = opt.description_spills
+    tries = [[ours + top]] + [[ours[:k], ours[k:] + top] for k in range(len(ours) - 1, 0, -1)]
+    for parts in tries:
+        made = [_row_of(part, table, last.page_no, spills, joined=True) for part in parts]
+        if not all(_complete(r, table, opt) for r in made):
+            continue
+        if by_balance and not _fits(made, before, after):
+            continue
+        if not by_balance and _adds_to_whole_amount(parts[-1], top, table, opt):
+            continue
+        rows[-1:] = made
+        if first:
+            next_rows.remove(first)
+        return True
+    return None
+
+
+def _has_balance(row: RawRow | None) -> bool:
+    return row is not None and bool(_cell(row, "balance")) and _money_cell(row, "balance") is not None
+
+
+def _signed(row: RawRow):
+    """The entry's amount, money in positive."""
+    if "amount" in row.cells:
+        amount, side = _money_cell(row, "amount"), amount_side(_cell(row, "drcr")) or amount_side(_cell(row, "amount"))
+        return None if amount is None or not side else (-abs(amount) if side == "dr" else abs(amount))
+    debit, credit = _money_cell(row, "debit"), _money_cell(row, "credit")
+    return None if debit is None or credit is None else credit - debit
+
+
+def _fits(made: list[RawRow], before: RawRow | None, after: RawRow | None) -> bool:
+    """Each entry's balance follows from the one before it, or (newest-first statements) leads into the
+    one after it."""
+    chain = [before, *made, after]
+    for i in range(1, len(chain) - 1):
+        row, prev, nxt = chain[i], chain[i - 1], chain[i + 1]
+        bal, amount = _money_cell(row, "balance"), _signed(row)
+        if bal is None or amount is None:
+            return False
+        forward = _has_balance(prev) and _money_cell(prev, "balance") + amount == bal
+        backward = _has_balance(nxt) and _money_cell(nxt, "balance") + amount == bal
+        if not (forward or backward):
+            return False
+    return True
+
+
+def _adds_to_whole_amount(part: list[Line], top: list[Line], table: Table, opt: ReaderOptions) -> bool:
+    """Without balances to go by: the next page's lines would add to an amount this page already printed
+    in full (a "brought forward" line under the balance, not the rest of a cut number)."""
+    ids = {id(ln) for ln in top}
+    before = _row_of([ln for ln in part if id(ln) not in ids], table, 0, opt.description_spills)
+    after = _row_of([ln for ln in part if id(ln) in ids], table, 0, opt.description_spills)
+    return any(_cell(before, f) and parse_amount(_cell(before, f)) and _cell(after, f) for f in _MONEY_FIELDS)
+
+
+def _complete(row: RawRow, table: Table, opt: ReaderOptions) -> bool:
+    """Everything an entry needs reads: a date, an amount, and the balance (unless the bank prints one
+    balance for several entries)."""
+    fields = {c.field for c in table.columns}
+    if (_date(row, "date") or _partial_date(row)) is None:
+        return False
+    if "amount" in fields:
+        if _money_cell(row, "amount") is None or not (amount_side(_cell(row, "drcr")) or amount_side(_cell(row, "amount"))):
+            return False
+    else:
+        debit, credit = _money_cell(row, "debit"), _money_cell(row, "credit")
+        if debit is None or credit is None or not (debit or credit):
+            return False
+    return "balance" not in fields or opt.grouped_balance or (_cell(row, "balance") and _money_cell(row, "balance") is not None)
+
+
+def _money_cell(row: RawRow, fld: str):
+    """An amount cell; in an entry joined across a page break, the halves of a cut number go together."""
+    value = parse_amount(_cell(row, fld))
+    if value is None and row.joined:
+        value = parse_amount("".join(ln.text for ln in row.cells.get(fld, [])))
+    return value
+
+
+def _add_carried_over(geo: PageGeometry, table: Table, start_y: float, last: RawRow) -> set[int]:
     """Description lines at the top of a page that finish the previous page's last entry: they sit in
     a ruled band of their own, hold no date and nothing outside the description column."""
     lines = [ln for ln in geo.lines if ln.top > start_y]
     if not lines:
-        return
+        return set()
     end = next((y for y in geo.h_rules if y >= lines[0].bottom - 1), None)
     if end is None:
-        return
+        return set()
     band = [ln for ln in lines if ln.bottom <= end + 1]
     if any(_is_anchor(ln.words, table) or any(_field_of(w, table, False) != "description" for w in ln.words)
            for ln in band):
-        return
+        return set()
     last.cells.setdefault("description", []).extend(
         CellLine(ln.text, ln.words[0].x0, ln.words[-1].x1) for ln in band)
+    return {id(ln) for ln in band}
 
 
 def _groups_by_rules(lines: list[Line], anchors: list[Line], rules: list[float]) -> list[list[Line]] | None:
@@ -439,18 +582,37 @@ def _date(row: RawRow, fld: str):
     return parse_date(" ".join(lines)) or parse_date("".join(lines))
 
 
+_DATE_SHAPES = ("%d%b%Y", "%d%b%y", "%d%m%Y", "%d%m%y", "%Y%m%d")
+NEAR_VALUE_DATE = 3  # a transaction date is at most this many days from its value date
+
+
+def _partial_date(row: RawRow):
+    """A date cut short (a page break took the rest: "01-NOV-", "01-NO", even "0"): the date a few days
+    either side of the value date beside it that starts with what is printed. More than one fits: the
+    value date itself if it is one of them, else none."""
+    printed = re.sub(r"[^0-9A-Za-z]", "", "".join(ln.text for ln in row.cells.get("date", []))).upper()
+    value = _date(row, "value_date")
+    if not printed or not re.search(r"\d", printed) or value is None:
+        return None
+    near = [value + timedelta(days=k) for k in range(-NEAR_VALUE_DATE, NEAR_VALUE_DATE + 1)]
+    fits = {d for d in near for shape in _DATE_SHAPES if d.strftime(shape).upper().startswith(printed)}
+    if len(fits) == 1:
+        return fits.pop()
+    return value if value in fits else None
+
+
 def _add_row(st: Statement, row: RawRow, opt: ReaderOptions, lost: list[Lost] | None = None) -> None:
     where = f"page {row.page_no}"
-    txn_date = _date(row, "date")
+    txn_date = _date(row, "date") or _partial_date(row)
     if txn_date is None:
         st.warnings.append(f"{where}: row without a readable date skipped: {_cell(row, 'description')[:60]!r}")
         return
 
-    balance = parse_amount(_cell(row, "balance")) if "balance" in row.cells else None
+    balance = _money_cell(row, "balance") if "balance" in row.cells else None
     description = _cell(row, "description", opt.description_join)
 
     if "amount" in row.cells:
-        amount = parse_amount(_cell(row, "amount"))
+        amount = _money_cell(row, "amount")
         side = amount_side(_cell(row, "drcr")) or amount_side(_cell(row, "amount"))
         if amount is None or not side:
             st.warnings.append(f"{where}: unreadable amount on {txn_date}: {_cell(row, 'amount')!r}")
@@ -458,8 +620,8 @@ def _add_row(st: Statement, row: RawRow, opt: ReaderOptions, lost: list[Lost] | 
         debit, credit = (abs(amount), ZERO) if side == "dr" else (ZERO, abs(amount))
     else:
         _split_stacked(row, lost)
-        debit = parse_amount(_cell(row, "debit"))
-        credit = parse_amount(_cell(row, "credit"))
+        debit = _money_cell(row, "debit")
+        credit = _money_cell(row, "credit")
         if debit is None or credit is None:
             st.warnings.append(
                 f"{where}: unreadable amount on {txn_date}: "

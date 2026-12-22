@@ -128,3 +128,34 @@ def test_a_cell_that_is_one_amount_over_two_lines_is_not_split():
                 "credit": [], "balance": [CellLine("9,000.00", 0, 10, top=100)]})
     _add_row(st, row, ReaderOptions(), lost)
     assert not lost
+
+
+# ---------------------------------------------------------------- a date cut by a page break
+
+def test_a_date_cut_by_a_page_break_takes_its_year_from_the_value_date():
+    # Federal: "01-NOV-" / "2026" over two lines; the page ended between them
+    st = Statement(bank="x")
+    row = _row({"date": [CellLine("01-NOV-", 0, 10, top=790)],
+                "value_date": [CellLine("01-NOV-26", 0, 10, top=790)],
+                "description": [CellLine("UPIOUT/1/x/", 0, 10, top=790)],
+                "debit": [CellLine("500", 0, 10, top=790)], "credit": [],
+                "balance": [CellLine("3089.83", 0, 10, top=790)]})
+    _add_row(st, row, ReaderOptions())
+    assert [t.date for t in st.transactions] == [date(2026, 11, 1)] and st.transactions[0].debit == D("500")
+    assert not st.warnings
+
+
+def test_a_cut_date_at_the_turn_of_the_year_gets_the_right_year():
+    st = Statement(bank="x")
+    row = _row({"date": [CellLine("31-DEC-", 0, 10)], "value_date": [CellLine("01-JAN-27", 0, 10)],
+                "debit": [CellLine("1.00", 0, 10)], "credit": [], "balance": [CellLine("9.00", 0, 10)]})
+    _add_row(st, row, ReaderOptions())
+    assert st.transactions[0].date == date(2026, 12, 31)
+
+
+def test_a_cut_date_without_a_value_date_is_still_skipped():
+    st = Statement(bank="x")
+    row = _row({"date": [CellLine("01-NOV-", 0, 10)], "debit": [CellLine("1.00", 0, 10)], "credit": [],
+                "balance": [CellLine("9.00", 0, 10)]})
+    _add_row(st, row, ReaderOptions())
+    assert not st.transactions and "skipped" in st.warnings[0]
