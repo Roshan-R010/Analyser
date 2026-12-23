@@ -65,6 +65,10 @@ A summary box right under the table is kept out of the last entry (`generic._lea
 balance then follows). A dated row we could not read at either end of a statement (`Statement.skipped`) counts as
 a break of ours in `verify`: the report says which page to check, never "every balance adds up".
 
+An entry cut by a page break is put back together by `generic._join_at_page_break`; the balances decide. It knows
+how the statement prints its amounts (`_Printed`: rounded, or a minus for money out) and leaves out "Carried /
+Brought forward" lines. `tests/hard_statement.py` builds a 3-page PDF with any mix of the problems banks gave us.
+
 Excel files (.xlsx, .xls; told by their content) skip all that: `excel.py` names the columns from the heading
 row and hands each row to the PDF reader's row builder. If the balances only follow with debit and credit
 exchanged on every row, the headings were reversed (Axis's CSV does this) and the report says so. Claude names

@@ -1,0 +1,60 @@
+"""Problems real banks gave us, together: each alone was fixed, but two at once still stopped the reader."""
+from __future__ import annotations
+
+from decimal import Decimal as D
+from itertools import product
+
+import pytest
+from hard_statement import build, entries
+from test_opening import pointing_at
+
+from analyser import service
+from analyser.layout_ai import LayoutReader
+
+
+def read(path, **how):
+    out = service.read_file(build(path / "s.pdf", **how))
+    assert out.loaded is not None, out.message
+    return out, out.loaded.statement.transactions
+
+
+def right(tx, decimals=2) -> bool:
+    """Every entry as made. The first amount has no balance before it to get its paise back from."""
+    want = entries()
+    slack = {2: D(0), 1: D("0.05"), 0: D("0.50")}[decimals]
+    return (len(tx) == len(want) and all(t.date == w[0] and t.balance == w[3] for t, w in zip(tx, want))
+            and all(t.credit - t.debit == w[2] for t, w in list(zip(tx, want))[1:])
+            and abs(tx[0].credit - tx[0].debit - want[0][2]) <= slack)
+
+
+@pytest.mark.parametrize(("sign", "decimals", "cut", "carried"),
+                         list(product(("(Cr)", "-"), (2, 1, 0), (True, False), (True, False))))
+def test_cut_entries_with_every_way_of_printing_amounts(tmp_path, sign, decimals, cut, carried):
+    out, tx = read(tmp_path, sign=sign, decimals=decimals, cut=cut, carried=carried)
+    assert out.status == service.OK and right(tx, decimals), out.message
+    assert not any("forward" in t.description.lower() for t in tx)
+
+
+def test_everything_at_once(tmp_path):
+    how = {"decimals": 1, "carried": True, "box": True, "other_opening": True, "shifts": (5, -5, 7, -7)}
+    out, tx = read(tmp_path, **how)
+    assert out.status == service.CHECK and right(tx, 1)  # the opening balance only
+    path = tmp_path / "s.pdf"
+    out = service.read_file(path, layout_reader=LayoutReader(pointing_at(path, "73,050.28")))
+    assert out.status == service.OK
+
+
+def test_one_entry_that_is_off_does_not_switch_the_rounding_off():
+    from datetime import date
+
+    from analyser.model import Statement, Transaction
+    from analyser.readers.generic import ReaderOptions, fill_rounded
+    from analyser.verify import verify
+    bal, tx = D("1000.00"), []
+    for i, amount in enumerate(("10.24", "20.48", "30.33", "40.51", "50.07", "60.62", "70.18", "80.96")):
+        bal += D(amount)
+        tx.append(Transaction(date(2026, 1, i + 1), "x", credit=D(amount).quantize(D("0.1")), balance=bal))
+    tx[4].balance += 500  # one balance that is really wrong
+    st = Statement(bank="x", opening_balance=D("1000.00"), transactions=tx)
+    fill_rounded(st, ReaderOptions())
+    assert [b.index for b in verify(st).breaks] == [4, 5], "the wrong one shows, the paise do not"

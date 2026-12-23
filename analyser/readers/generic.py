@@ -250,11 +250,12 @@ def _gaps(tx: list[Transaction]) -> list[Decimal]:
 
 def _looks_rounded(tx: list[Transaction]) -> bool:
     """A bank we were not told about prints its amounts to one decimal: every amount is in tenths of a
-    rupee, and the balances miss by a few paise, never more."""
+    rupee, and the balances miss by a few paise. A few bigger gaps (an entry that is really off) do not change
+    that: they stay, and show."""
     if not tx or any((t.debit * 10) % 1 or (t.credit * 10) % 1 for t in tx):
         return False
     gaps = [g for g in _gaps(tx) if g]
-    return bool(gaps) and all(abs(g) <= ROUNDING for g in gaps)
+    return bool(gaps) and (all(abs(g) <= ROUNDING for g in gaps) or _mostly_small(gaps, ROUNDING, 2))
 
 
 def _looks_whole(tx: list[Transaction]) -> bool:
@@ -262,9 +263,12 @@ def _looks_whole(tx: list[Transaction]) -> bool:
     several small gaps, over a good part of the entries, and hardly any big ones (those stay, and show)."""
     if not tx or any(t.debit % 1 or t.credit % 1 for t in tx):
         return False
-    gaps = _gaps(tx)
-    small, big = sum(0 < abs(g) <= WHOLE_ROUNDING for g in gaps), sum(abs(g) > WHOLE_ROUNDING for g in gaps)
-    return small >= 3 and small * 4 >= len(gaps) and big * 4 <= small
+    return _mostly_small(_gaps(tx), WHOLE_ROUNDING)
+
+
+def _mostly_small(gaps: list[Decimal], limit: Decimal, share: int = 4) -> bool:
+    small, big = sum(0 < abs(g) <= limit for g in gaps), sum(abs(g) > limit for g in gaps)
+    return small >= 3 and small * 4 >= len(gaps) and big * share <= small
 
 
 def _fill_rounded_amounts(tx: list[Transaction], limit: Decimal = ROUNDING) -> None:
@@ -399,6 +403,25 @@ def _row_of(lines: list[Line], table: Table, page_no: int, spills: bool = False,
 _MONEY_FIELDS = ("debit", "credit", "amount", "balance")
 
 
+@dataclass(frozen=True)
+class _Printed:
+    """How this statement prints its amounts, seen on the whole entries around a cut one."""
+    slack: Decimal = ZERO  # how far a balance may be from the sum: amounts printed to one decimal, or the rupee
+    minus: bool = False  # one amount column, and only a minus says it is money out (see sides_from_minus)
+
+
+def _how_printed(rows: list[RawRow]) -> _Printed:
+    texts = [t for r in rows for f in ("debit", "credit", "amount") if (t := _cell(r, f)) and parse_amount(t)]
+    sided = any(amount_side(_cell(r, "drcr")) or amount_side(_cell(r, "amount")) for r in rows)
+    minus = not sided and any((_money_cell(r, "amount") or ZERO) < 0 for r in rows if "amount" in r.cells)
+    places = {len(m.group(1)) if (m := re.search(r"\.(\d+)", t)) else 0 for t in texts}
+    slack = {0: WHOLE_ROUNDING, 1: ROUNDING}.get(max(places), ZERO) if len(texts) >= MIN_PRINTED else ZERO
+    return _Printed(slack, minus)
+
+
+MIN_PRINTED = 3  # fewer amounts than this do not show how a statement prints them
+
+
 def _join_at_page_break(rows: list[RawRow], tail: list[Line], head: list[Line], next_rows: list[RawRow],
                         table: Table, opt: ReaderOptions) -> bool | None:
     """A page break cuts at most one entry: the last of a page and the top of the next. Try that entry put
@@ -412,12 +435,13 @@ def _join_at_page_break(rows: list[RawRow], tail: list[Line], head: list[Line], 
     if not top and not tail:
         return None
     before = rows[-2] if len(rows) > 1 else None
+    how = _how_printed(rows[:-1] + [r for r in next_rows if r is not first])
     after = next((r for r in next_rows if r is not first), None)
     as_is = [last] + ([first] if first else [])
     by_balance = _has_balance(before) or _has_balance(after)
-    if by_balance and not tail and all(_complete(r, table, opt) for r in as_is) and _fits(as_is, before, after):
+    if by_balance and not tail and all(_complete(r, table, opt, how) for r in as_is) and _fits(as_is, before, after, how):
         return None
-    if not by_balance and _complete(last, table, opt) and not tail and not first:
+    if not by_balance and _complete(last, table, opt, how) and not tail and not first:
         return None
     ours = last.lines + tail
     spills = opt.description_spills
@@ -426,7 +450,11 @@ def _join_at_page_break(rows: list[RawRow], tail: list[Line], head: list[Line], 
     # : ...") above the rest of the cut entry: all of them first, then without the topmost, one at a time.
     # Only with balances to go by, which decide; the header lines left out stay where they were (unused).
     # Only for an entry that is really broken: one that is whole and fits keeps today's reading
-    broken = not (all(_complete(r, table, opt) for r in as_is) and _fits(as_is, before, after))
+    broken = not (all(_complete(r, table, opt, how) for r in as_is) and _fits(as_is, before, after, how))
+    if by_balance and broken and any(MARKER_LINE.match(ln.text) for ln in ours + head):
+        # "Carried forward 12,345.00" printed after the cut entry, or "Brought forward" before its rest: no part of it
+        ours = [ln for ln in ours if not MARKER_LINE.match(ln.text)] or ours
+        head = [ln for ln in head if not MARKER_LINE.match(ln.text)]
     skips = range(len(head) + 1) if by_balance and broken else range(1)
     for skip in skips:
         top_k = head[skip:] + rest
@@ -438,9 +466,9 @@ def _join_at_page_break(rows: list[RawRow], tail: list[Line], head: list[Line], 
                  + ([[both[:k], both[k:]] for k in range(len(ours) + 1, len(both))] if broken else []))
         for parts in tries:
             made = [_row_of(part, table, last.page_no, spills, joined=True) for part in parts]
-            if not all(_complete(r, table, opt) for r in made):
+            if not all(_complete(r, table, opt, how) for r in made):
                 continue
-            if by_balance and not _fits(made, before, after):
+            if by_balance and not _fits(made, before, after, how):
                 continue
             if not by_balance and _adds_to_whole_amount(parts[-1], top_k, table, opt):
                 continue
@@ -455,15 +483,16 @@ def _leave_out_box(rows: list[RawRow], table: Table, opt: ReaderOptions) -> None
     """A summary printed right under the table ("Withdrawals 16,000.00 | Closing 29,000.00") is read into the last
     entry of that page, whose amounts then don't read, or read wrong. Its lines are left out from the bottom up, only until the
     entry is whole and its balance follows from the entry before it: nothing is guessed."""
+    how = _how_printed(rows)
     for i, row in enumerate(rows):
         last_on_page = i == len(rows) - 1 or rows[i + 1].page_no != row.page_no
         if not last_on_page or i == 0 or row.joined or len(row.lines) < 2:
             continue
-        if _complete(row, table, opt) and _fits([row], rows[i - 1], rows[i + 1] if i + 1 < len(rows) else None):
+        if _complete(row, table, opt, how) and _fits([row], rows[i - 1], rows[i + 1] if i + 1 < len(rows) else None, how):
             continue
         for k in range(len(row.lines) - 1, 0, -1):
             made = _row_of(row.lines[:k], table, row.page_no, opt.description_spills)
-            if _complete(made, table, opt) and _fits([made], rows[i - 1], None):
+            if _complete(made, table, opt, how) and _fits([made], rows[i - 1], None, how):
                 rows[i] = made
                 break
 
@@ -472,8 +501,10 @@ def _has_balance(row: RawRow | None) -> bool:
     return row is not None and bool(_cell(row, "balance")) and _money_cell(row, "balance") is not None
 
 
-def _signed(row: RawRow):
+def _signed(row: RawRow, how: _Printed = _Printed()):
     """The entry's amount, money in positive."""
+    if "amount" in row.cells and how.minus:
+        return _money_cell(row, "amount")
     if "amount" in row.cells:
         amount, side = _money_cell(row, "amount"), amount_side(_cell(row, "drcr")) or amount_side(_cell(row, "amount"))
         return None if amount is None or not side else (-abs(amount) if side == "dr" else abs(amount))
@@ -481,17 +512,17 @@ def _signed(row: RawRow):
     return None if debit is None or credit is None else credit - debit
 
 
-def _fits(made: list[RawRow], before: RawRow | None, after: RawRow | None) -> bool:
+def _fits(made: list[RawRow], before: RawRow | None, after: RawRow | None, how: _Printed = _Printed()) -> bool:
     """Each entry's balance follows from the one before it, or (newest-first statements) leads into the
     one after it."""
     chain = [before, *made, after]
     for i in range(1, len(chain) - 1):
         row, prev, nxt = chain[i], chain[i - 1], chain[i + 1]
-        bal, amount = _money_cell(row, "balance"), _signed(row)
+        bal, amount = _money_cell(row, "balance"), _signed(row, how)
         if bal is None or amount is None:
             return False
-        forward = _has_balance(prev) and _money_cell(prev, "balance") + amount == bal
-        backward = _has_balance(nxt) and _money_cell(nxt, "balance") + amount == bal
+        forward = _has_balance(prev) and abs(_money_cell(prev, "balance") + amount - bal) <= how.slack
+        backward = _has_balance(nxt) and abs(_money_cell(nxt, "balance") + amount - bal) <= how.slack
         if not (forward or backward):
             return False
     return True
@@ -506,14 +537,15 @@ def _adds_to_whole_amount(part: list[Line], top: list[Line], table: Table, opt: 
     return any(_cell(before, f) and parse_amount(_cell(before, f)) and _cell(after, f) for f in _MONEY_FIELDS)
 
 
-def _complete(row: RawRow, table: Table, opt: ReaderOptions) -> bool:
+def _complete(row: RawRow, table: Table, opt: ReaderOptions, how: _Printed = _Printed()) -> bool:
     """Everything an entry needs reads: a date, an amount, and the balance (unless the bank prints one
     balance for several entries)."""
     fields = {c.field for c in table.columns}
     if (_date(row, "date") or _partial_date(row)) is None:
         return False
     if "amount" in fields:
-        if _money_cell(row, "amount") is None or not (amount_side(_cell(row, "drcr")) or amount_side(_cell(row, "amount"))):
+        if _money_cell(row, "amount") is None or not (
+                how.minus or amount_side(_cell(row, "drcr")) or amount_side(_cell(row, "amount"))):
             return False
     else:
         debit, credit = _money_cell(row, "debit"), _money_cell(row, "credit")
@@ -596,6 +628,13 @@ def _groups_by_rules(lines: list[Line], anchors: list[Line], rules: list[float])
         y = (ln.top + ln.bottom) / 2
         i = bisect.bisect(rules, y)
         band_of[id(ln)] = i if 0 < i < len(rules) else None
+    # The page's last entry can be cut before its closing line is drawn: it runs from the last rule to the
+    # footer. (Without this the whole page fell back to dates alone, and an amount printed a little high went
+    # into the entry above.)
+    below = [a for a in anchors if a.top >= rules[-1]]
+    if len(below) == 1 and len(anchors) > 2:
+        for ln in _loose([ln for ln in lines if ln.top >= rules[-1]]):
+            band_of[id(ln)] = len(rules)
     anchor_bands = [band_of[id(a)] for a in anchors]
     if None in anchor_bands or len(set(anchor_bands)) != len(anchor_bands):
         return None  # an anchor outside the rules, or two transactions in one band
