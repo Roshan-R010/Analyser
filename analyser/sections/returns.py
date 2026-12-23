@@ -91,6 +91,10 @@ def _month(d: date) -> date:
     return d.replace(day=1)
 
 
+def _words(t: Transaction) -> str:
+    return f"{t.description} {t.ref_no}"  # a long description can run on into the reference column
+
+
 def _reason(text: str) -> tuple[str, str]:
     for pat, label, kind in REASONS:
         if pat.search(text):
@@ -107,7 +111,7 @@ def build_returns(transactions: list[Transaction],
         if t.mode != RETURN:
             continue
         if TRANSFER_RETURN.search(t.description):
-            label, _ = _reason(t.description)
+            label, _ = _reason(_words(t))
             transfers.append(TransferReturn(txn=t, reason=label or ("Reversal" if re.search(
                 r"rvsl|revers", t.description, re.I) else "")))
             continue
@@ -120,9 +124,9 @@ def build_returns(transactions: list[Transaction],
             if same.debit and t.credit:  # out and back again (Union Bank's "REJECT:"): the borrower's own payment
                 same.direction = ISSUED
             if not same.reason:
-                same.reason, same.kind = _reason(t.description)
+                same.reason, same.kind = _reason(_words(t))
             continue
-        label, kind = _reason(t.description)
+        label, kind = _reason(_words(t))
         b = Bounce(date=t.date, month=_month(t.date), description=t.description, cheque_no=t.cheque_no,
                    amount=t.credit or t.debit, credit=t.credit, debit=t.debit, balance=t.balance,
                    reason=label, kind=kind, direction=ISSUED if t.credit else DEPOSITED, entries=[t])

@@ -18,7 +18,7 @@ ACCOUNT_NO = re.compile(
 _NEXT_LABEL = (
     r"(?=\s{2,}"
     r"|\s+(?:account|acct|a/c|acc|branch|customer|cust|ifsc|address|type|date|period"
-    r"|currency|micr|mobile|phone|email|ckyc|scheme)\b[^:\n]{0,20}:"
+    r"|currency|micr|mobile|phone|email|ckyc|scheme|statement|product|nominee|opening)\b[^:\n]{0,20}:"
     r"|$)"
 )
 HOLDER = [

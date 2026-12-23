@@ -85,7 +85,13 @@ def _read_excel(path: Path, password: str | None, layout_reader) -> FileOutcome:
     """An Excel statement: our own heading names first (free), then Claude naming the headings, only when ours
     could not read the sheet at all. Like PDFs, a new bank is used only when every balance adds up."""
     from analyser.excel import load_excel, sheet_text
-    from analyser.new_layout import CLAUDE_NOTE, POOL_NOTE, build_profile, fill_details
+    from analyser.new_layout import (
+        CLAUDE_NOTE,
+        POOL_NOTE,
+        build_profile,
+        fill_details,
+        lacks_details,
+    )
     from analyser.opening import find_opening
 
     outcome = _opening_looked_up(path, password, _read_known(path, password), layout_reader)
@@ -94,7 +100,7 @@ def _read_excel(path: Path, password: str | None, layout_reader) -> FileOutcome:
         return outcome
     note = POOL_NOTE
     if layout_reader is not None and (outcome.status == REJECTED
-                                      or loaded.new_layout and not loaded.statement.account_holder):
+                                      or loaded.new_layout and lacks_details(loaded.statement)):
         try:
             hint = layout_reader.read(sheet_text(path, password))
             if hint is not None and outcome.status == REJECTED:
@@ -142,6 +148,7 @@ def _read_new_layout(path: Path, password: str | None, layout_reader) -> FileOut
         build_profile,
         fill_details,
         first_page_text,
+        lacks_details,
         load_new_layout,
     )
     from analyser.opening import find_opening
@@ -154,7 +161,7 @@ def _read_new_layout(path: Path, password: str | None, layout_reader) -> FileOut
     try:
         loaded = load_new_layout(path, password, with_picture=True)
         if loaded is not None:
-            if not loaded.statement.account_holder and layout_reader is not None:
+            if lacks_details(loaded.statement) and layout_reader is not None:
                 hint = layout_reader.read(first_page_text(path, password))
                 if hint is not None:
                     fill_details(loaded, hint)
@@ -179,6 +186,7 @@ def _repaired_new(path: Path, password: str | None, layout_reader, hint) -> File
         CLAUDE_NOTE,
         POOL_NOTE,
         build_profile,
+        fill_details,
         load_new_layout,
     )
     from analyser.repair import repair
@@ -192,6 +200,8 @@ def _repaired_new(path: Path, password: str | None, layout_reader, hint) -> File
     result = repair(path, password, near, layout_reader, left_is_ours=True)
     loaded = result.loaded
     st = loaded.statement
+    if hint is not None:
+        fill_details(loaded, hint)
     if loaded is near:  # nothing kept: the spots left are still ours to show
         st.unplaced = sorted(set(st.unplaced) | {b.page_no for b in loaded.check.breaks})
     loaded.suggested_profile = build_profile(loaded) if loaded.check.ok else {}

@@ -48,11 +48,17 @@ statement or password that isn't here. More skips mean private files are missing
 1. Known bank: `service.read_file` → `engine.load_statement`, with a profile from
    `analyser/readers/profiles/*.yaml` (detected by IFSC/header patterns in `detect.py`).
 2. Unknown bank or changed layout (`new_layout.py`):
-   - 2a (free): try our generic reader, then each bank's reader settings ("the pool").
+   - 2a (free): try our generic reader, then each bank's reader settings ("the pool"). When that reads it but
+     the holder's name or the bank's name is missing (`new_layout.lacks_details`), Claude is asked for them with
+     the 2b call: a report should not say "NEW BANK" while Claude can name it.
    - 2b (Claude): `layout_ai.LayoutReader` sends page 1's hidden text. Claude names the columns, the bank,
      and the line and cells where the holder's name is. Our own reader then reads every page.
-3. A statement is used only when every balance adds up (`verify.py`). A file whose balances don't add up
-   is refused, never shown wrong.
+   - 2c (Claude, `repair.py`): a few entries that don't add up because of how they are printed. Claude moves
+     printed words, never changes a number. For a new bank at least 95% of the entries must already add up.
+3. `verify.py` decides. Known bank: adds up = OK; the bank's own numbers don't = SUSPICIOUS; our reader missed
+   something, or only the opening balance differs = "please check" (never SUSPICIOUS, never "our mistake").
+   Unknown bank: used when every balance adds up, or with "please check" for a few places; else refused and
+   the PDF goes to the owner.
 
 The opening balance (`verify.py`, `opening.py`): the entries prove what the account started with. A printed one that
 differs is accepted for any bank when it is a balance of the first day (TMB prints it so). Otherwise, when nothing
@@ -67,7 +73,14 @@ a break of ours in `verify`: the report says which page to check, never "every b
 
 An entry cut by a page break is put back together by `generic._join_at_page_break`; the balances decide. It knows
 how the statement prints its amounts (`_Printed`: rounded, or a minus for money out) and leaves out "Carried /
-Brought forward" lines. `tests/hard_statement.py` builds a 3-page PDF with any mix of the problems banks gave us.
+Brought forward" lines. A page whose last entry is cut keeps its ruled rows (`_groups_by_rules`), and one entry that is off does not switch
+off the rounding fix (`_looks_rounded`). `tests/hard_statement.py` builds a 3-page PDF with any mix of the problems
+banks gave us: test new fixes in combination there, since problems that are fixed one by one have still broken together.
+Known limit: an amount printed so far off that it sits in the next entry's ruled row.
+
+The Telegram message (`report/message.py`) says only whose report it is and whether it adds up; for SUSPICIOUS, where
+and why. Bounces, loans and money in/out are the report's job. The name on a report comes only from the
+statements in it ("Statement report" when none prints one), never from an earlier one.
 
 Excel files (.xlsx, .xls; told by their content) skip all that: `excel.py` names the columns from the heading
 row and hands each row to the PDF reader's row builder. If the balances only follow with debit and credit
@@ -80,6 +93,20 @@ lower, cut dates and amounts). An entry left unread counts as a break (`_unread`
 
 When 2a/2b works, the owner gets the PDF and a suggested profile. Profiles are never saved automatically:
 the owner adds them to `readers/profiles/` by hand.
+
+## What Claude is used for
+
+Only when our own reader is stuck, about Rs 0.10 a call. It never sees real amounts, account numbers or customer
+names, and never gives or changes a number: our reader reads every figure and the balances must follow.
+
+| When | What Claude does | Where |
+|---|---|---|
+| New bank we can't read, PDF or Excel (2b) | names the columns, the bank, and where the holder's name is | `layout_ai.py` (`LayoutReader.read`) |
+| New bank read free (2a), but no bank or holder name | the same call, for the names only | `new_layout.fill_details` |
+| A few entries off because of how they are printed (2c) | says which printed word belongs to which entry | `repair.py` |
+| Only the opening balance differs | points at where it could be printed | `opening.py` |
+
+A new use needs a row here and in section 3 of `../botfather/privacy_policy.txt`.
 
 ## Claude API rules
 

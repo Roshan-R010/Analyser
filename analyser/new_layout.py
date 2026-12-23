@@ -176,8 +176,13 @@ def load_new_layout(path: str | Path, password: str | None = None, hint: LayoutH
                            suggested_profile={"reader": reader_section(opt)}, header=header, reader_options=opt)
 
 
+def lacks_details(st: Statement) -> bool:
+    """A free reading that found no holder name, or a bank only Claude can name from the page."""
+    return not st.account_holder or st.bank == "New bank"
+
+
 def fill_details(loaded: LoadedStatement, hint: LayoutHint) -> None:
-    """A free reading that added up but found no holder name: take Claude's (checked against the page)."""
+    """A free reading that added up but found no holder name (Claude's is checked against the page) or no bank."""
     st = loaded.statement
     st.account_holder = st.account_holder or hint.holder
     if st.bank == "New bank" and hint.bank_name:

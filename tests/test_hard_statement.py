@@ -58,3 +58,30 @@ def test_one_entry_that_is_off_does_not_switch_the_rounding_off():
     st = Statement(bank="x", opening_balance=D("1000.00"), transactions=tx)
     fill_rounded(st, ReaderOptions())
     assert [b.index for b in verify(st).breaks] == [4, 5], "the wrong one shows, the paise do not"
+
+
+def test_claude_names_a_bank_we_do_not_know_even_when_we_found_the_customers_name(tmp_path):
+    from test_new_bank import FakeClaude, answer
+    path = build(tmp_path / "s.pdf")
+    claude = FakeClaude(answer(bank_name="Nilgiri Peoples Bank Ltd", columns=[
+        {"heading": h, "field": f} for h, f in (("Txn Date", "date"), ("Narration", "description"),
+                                                ("Amount(Rs.)", "amount"), ("Balance(Rs.)", "balance"))]))
+    out = service.read_file(path, layout_reader=LayoutReader(claude))
+    st = out.loaded.statement
+    assert out.status == service.OK and st.bank == "Nilgiri Peoples Bank Ltd" and "NEW BANK" not in out.message
+    assert st.account_holder == "PONNUSAMY TEXTILES" and {t.bank for t in st.transactions} == {st.bank}
+    assert out.loaded.suggested_profile["name"] == st.bank and len(claude.requests) == 1
+
+
+def test_the_label_beside_the_name_is_no_part_of_it():
+    from analyser.details import read_details
+    for label in ("Statement Period : 01-02-2026 to 28-02-2026", "Account No : 510210099887766", "Product : CA",
+                  "Nominee Name : X", "Opening Balance : 5.00"):
+        assert read_details(f"Customer Name : PONNUSAMY TEXTILES {label}").holder == "PONNUSAMY TEXTILES", label
+
+
+def test_a_bounce_whose_reason_runs_into_the_next_column(tmp_path):
+    from analyser.analysis import analyse
+    from analyser.sections.returns import FUNDS
+    out, _ = read(tmp_path)
+    assert [b.kind for b in analyse([out.loaded]).returns.bounces] == [FUNDS]
