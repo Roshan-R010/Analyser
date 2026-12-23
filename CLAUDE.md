@@ -76,7 +76,8 @@ how the statement prints its amounts (`_Printed`: rounded, or a minus for money 
 Brought forward" lines. A page whose last entry is cut keeps its ruled rows (`_groups_by_rules`), and one entry that is off does not switch
 off the rounding fix (`_looks_rounded`). `tests/hard_statement.py` builds a 3-page PDF with any mix of the problems
 banks gave us: test new fixes in combination there, since problems that are fixed one by one have still broken together.
-Known limit: an amount printed so far off that it sits in the next entry's ruled row.
+Figures printed so far off that they sit in the neighbour's row go back (`_give_back_amounts`), only when both
+balances then follow; never seen at a real bank so far.
 
 The Telegram message (`report/message.py`) says only whose report it is and whether it adds up; for SUSPICIOUS, where
 and why. Bounces, loans and money in/out are the report's job. The name on a report comes only from the

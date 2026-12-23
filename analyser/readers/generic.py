@@ -204,6 +204,7 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
         st.warnings.append("No transaction table found (format not supported yet)")
         return st
 
+    _give_back_amounts(rows, table, options)
     _leave_out_box(rows, table, options)
     sides_from_minus(rows)
     for row in rows:
@@ -429,6 +430,7 @@ def _join_at_page_break(rows: list[RawRow], tail: list[Line], head: list[Line], 
     that one does not read whole), as one entry or as two. A joined version is used only when every entry
     it makes is complete and follows from the balances around it while the cut one does not. Changes
     `rows` and `next_rows` in place; True when it joined, None when it left them as they were."""
+    _give_back_before_cut(rows, table, opt)
     last = rows[-1]
     first = next_rows[0] if next_rows and not _complete(next_rows[0], table, opt) else None
     top = head + (first.lines if first else [])
@@ -477,6 +479,54 @@ def _join_at_page_break(rows: list[RawRow], tail: list[Line], head: list[Line], 
                 next_rows.remove(first)
             return True
     return None
+
+
+def _money_line(ln: Line, table: Table) -> bool:
+    """A line holding figures only, all of them in the amount and balance columns."""
+    cols = [table.column_of(w) for w in ln.words]
+    return bool(cols) and all(c is not None and c.field in (*_MONEY_FIELDS, "drcr") for c in cols) \
+        and any(re.search(r"\d", w.text) for w in ln.words)
+
+
+def _give_back_amounts(rows: list[RawRow], table: Table, opt: ReaderOptions) -> None:
+    """An entry whose figures are printed so low or so high that they sit in its neighbour's row: it has none and
+    the neighbour has two sets. They go back only when both entries are then whole and both balances follow."""
+    how = _how_printed(rows)
+    for i in range(len(rows) - 1):
+        upper, lower = rows[i], rows[i + 1]
+        if upper.page_no != lower.page_no or upper.joined or lower.joined:
+            continue
+        bare = [not any(_cell(r, f) for f in _MONEY_FIELDS) for r in (upper, lower)]
+        if bare == [True, False]:  # printed low: the first figures of the row below
+            giver, taker = lower, upper
+            line = next((ln for ln in giver.lines if _money_line(ln, table)), None)
+        elif bare == [False, True]:  # printed high: the last figures of the row above
+            giver, taker = upper, lower
+            line = next((ln for ln in reversed(giver.lines) if _money_line(ln, table)), None)
+        else:
+            continue
+        if line is None:
+            continue
+        gave = _row_of([ln for ln in giver.lines if ln is not line], table, giver.page_no, opt.description_spills)
+        took = _row_of(sorted([*taker.lines, line], key=lambda ln: ln.top), table, taker.page_no, opt.description_spills)
+        made = [took, gave] if giver is lower else [gave, took]
+        if (all(_complete(r, table, opt, how) for r in made)
+                and _fits(made, rows[i - 1] if i else None, rows[i + 2] if i + 2 < len(rows) else None, how)):
+            rows[i], rows[i + 1] = made
+
+
+def _give_back_before_cut(rows: list[RawRow], table: Table, opt: ReaderOptions) -> None:
+    """The same when the row below is cut by the page break, so it cannot be whole yet: the figures go back up
+    when they make the entry above whole and its balance follows from the one before it."""
+    if len(rows) < 3 or rows[-2].page_no != rows[-1].page_no or rows[-2].joined or _date(rows[-1], "date"):
+        return
+    upper, cut, how = rows[-2], rows[-1], _how_printed(rows[:-2])
+    line = next((ln for ln in cut.lines if _money_line(ln, table)), None)
+    if line is None or any(_cell(upper, f) for f in _MONEY_FIELDS):
+        return
+    took = _row_of([*upper.lines, line], table, upper.page_no, opt.description_spills)
+    if _complete(took, table, opt, how) and _fits([took], rows[-3], None, how):
+        rows[-2:] = [took, _row_of([ln for ln in cut.lines if ln is not line], table, cut.page_no, opt.description_spills)]
 
 
 def _leave_out_box(rows: list[RawRow], table: Table, opt: ReaderOptions) -> None:
@@ -631,9 +681,11 @@ def _groups_by_rules(lines: list[Line], anchors: list[Line], rules: list[float])
     # The page's last entry can be cut before its closing line is drawn: it runs from the last rule to the
     # footer. (Without this the whole page fell back to dates alone, and an amount printed a little high went
     # into the entry above.)
-    below = [a for a in anchors if a.top >= rules[-1]]
-    if len(below) == 1 and len(anchors) > 2:
-        for ln in _loose([ln for ln in lines if ln.top >= rules[-1]]):
+    # By its middle, like every other row: figures printed across the last rule must not fall between the two
+    under = [ln for ln in lines if (ln.top + ln.bottom) / 2 >= rules[-1]]
+    under_ids = {id(ln) for ln in under}
+    if sum(id(a) in under_ids for a in anchors) == 1 and len(anchors) > 2:
+        for ln in _loose(under):
             band_of[id(ln)] = len(rules)
     anchor_bands = [band_of[id(a)] for a in anchors]
     if None in anchor_bands or len(set(anchor_bands)) != len(anchor_bands):

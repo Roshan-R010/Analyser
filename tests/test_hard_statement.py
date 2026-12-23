@@ -85,3 +85,30 @@ def test_a_bounce_whose_reason_runs_into_the_next_column(tmp_path):
     from analyser.sections.returns import FUNDS
     out, _ = read(tmp_path)
     assert [b.kind for b in analyse([out.loaded]).returns.bounces] == [FUNDS]
+
+
+@pytest.mark.parametrize("off", [14, -14, 18, -18])
+@pytest.mark.parametrize(("sign", "decimals"), [("(Cr)", 2), ("(Cr)", 1), ("-", 2)])
+def test_an_amount_printed_in_its_neighbours_row_goes_back(tmp_path, monkeypatch, sign, decimals, off):
+    import hard_statement
+    raw = [(d, w, a, off if i in (5, 14, 19) else 0) for i, (d, w, a, _) in enumerate(hard_statement.RAW)]
+    monkeypatch.setattr(hard_statement, "RAW", raw)
+    out, tx = read(tmp_path, sign=sign, decimals=decimals, shifts=(off,), carried=True)
+    assert out.status == service.OK and right(tx, decimals), out.message
+
+
+def test_the_whole_hard_statement(tmp_path):
+    out, tx = read(tmp_path, decimals=1, carried=True, box=True, other_opening=True, shifts=(5, -5, 7, -7, 14))
+    assert out.status == service.CHECK and right(tx, 1)  # only the opening balance is left, for Claude
+
+
+def test_a_wrong_amount_in_the_neighbours_row_is_not_moved(tmp_path, monkeypatch):
+    """The figures must follow for both entries: an edited balance stays where it is, and shows."""
+    import hard_statement
+    good = hard_statement.entries()
+    raw = [(d, w, a, 14 if i == 5 else 0) for i, (d, w, a, _) in enumerate(hard_statement.RAW)]
+    monkeypatch.setattr(hard_statement, "RAW", raw)
+    edited = [(*e[:3], e[3] + (1000 if i == 5 else 0), 14 if i == 5 else 0) for i, e in enumerate(good)]
+    monkeypatch.setattr(hard_statement, "entries", lambda: edited)
+    out = service.read_file(build(tmp_path / "s.pdf", shifts=(14,)))
+    assert out.status != service.OK
