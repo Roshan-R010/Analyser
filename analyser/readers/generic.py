@@ -207,17 +207,17 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
         st.warnings.append("No transaction table found (format not supported yet)")
         return st
 
+    sides_from_minus(rows)
     for row in rows:
         _add_row(st, row, options, lost)
     if _is_newest_first(st.transactions):
         st.transactions.reverse()
     if FIXES["lost_amounts"]:
         _place_lost_amounts(st, lost)
-    if options.amounts_rounded or _looks_rounded(st.transactions):
-        _fill_rounded_amounts(st.transactions)
     _read_printed_totals(pdf, st, options)
     if options.totals_per_section:
         _add_up_section_totals(page_texts, st, options.totals_pattern)
+    fill_rounded(st, options)
     if st.opening_balance is None and st.transactions and st.transactions[0].balance is not None:
         first = st.transactions[0]
         st.opening_balance = first.balance - first.amount
@@ -241,6 +241,9 @@ def _is_newest_first(tx: list[Transaction]) -> bool:
 ROUNDING = Decimal("0.05")  # an amount printed to one decimal is at most this far from the real one
 
 
+WHOLE_ROUNDING = Decimal("0.50")  # the same for one printed to the rupee
+
+
 def _gaps(tx: list[Transaction]) -> list[Decimal]:
     """How far each balance is from the one before it plus that row's amount."""
     return [b.balance - a.balance - b.amount for a, b in zip(tx, tx[1:])
@@ -256,14 +259,24 @@ def _looks_rounded(tx: list[Transaction]) -> bool:
     return bool(gaps) and all(abs(g) <= ROUNDING for g in gaps)
 
 
-def _fill_rounded_amounts(tx: list[Transaction]) -> None:
-    """Give an amount printed to one decimal its exact paise from the balances around it. Only a gap
+def _looks_whole(tx: list[Transaction]) -> bool:
+    """The same for amounts printed to the rupee ("97" for 96.76). Many real amounts are whole, so it takes
+    several small gaps, over a good part of the entries, and hardly any big ones (those stay, and show)."""
+    if not tx or any(t.debit % 1 or t.credit % 1 for t in tx):
+        return False
+    gaps = _gaps(tx)
+    small, big = sum(0 < abs(g) <= WHOLE_ROUNDING for g in gaps), sum(abs(g) > WHOLE_ROUNDING for g in gaps)
+    return small >= 3 and small * 4 >= len(gaps) and big * 4 <= small
+
+
+def _fill_rounded_amounts(tx: list[Transaction], limit: Decimal = ROUNDING) -> None:
+    """Give an amount printed rounded (to one decimal, or the rupee) its exact paise from the balances around it. Only a gap
     the rounding can explain is filled: anything bigger stays, so the balance check still catches it."""
     for a, b in zip(tx, tx[1:]):
         if a.balance is None or b.balance is None:
             continue
         gap = b.balance - a.balance - b.amount
-        if not gap or abs(gap) > ROUNDING or (b.debit and b.credit):
+        if not gap or abs(gap) > limit or (b.debit and b.credit):
             continue
         if b.debit and b.debit - gap > 0:
             b.debit -= gap
@@ -449,7 +462,7 @@ def _signed(row: RawRow):
     if "amount" in row.cells:
         amount, side = _money_cell(row, "amount"), amount_side(_cell(row, "drcr")) or amount_side(_cell(row, "amount"))
         return None if amount is None or not side else (-abs(amount) if side == "dr" else abs(amount))
-    debit, credit = _money_cell(row, "debit"), _money_cell(row, "credit")
+    debit, credit = _debit_cell(row), _money_cell(row, "credit")
     return None if debit is None or credit is None else credit - debit
 
 
@@ -500,6 +513,45 @@ def _money_cell(row: RawRow, fld: str):
     if value is None and row.joined:
         value = parse_amount("".join(ln.text for ln in row.cells.get(fld, [])))
     return value
+
+
+def _debit_cell(row: RawRow):
+    """The withdrawal cell. "250.00(Dr)" there is money out, not a reversal: only a minus or brackets around the
+    number make it negative."""
+    value, text = _money_cell(row, "debit"), _cell(row, "debit")
+    if value is not None and value < 0 and amount_side(text) == "dr" and not re.search(r"[-−–]|\([\d,.]+\)", text):
+        return -value
+    return value
+
+
+def sides_from_minus(rows: list[RawRow]) -> bool:
+    """One amount column with no Dr / Cr anywhere and a minus on some amounts: the minus is money out. (The
+    balance check still decides.) True when the sides were taken from the minus."""
+    amounts = [(r, _money_cell(r, "amount")) for r in rows if "amount" in r.cells]
+    if (not any(value is not None and value < 0 for _, value in amounts)
+            or any(amount_side(_cell(r, "drcr")) or amount_side(_cell(r, "amount")) for r, _ in amounts)):
+        return False
+    for r, value in amounts:
+        r.cells["drcr"] = [CellLine("" if value is None else "dr" if value < 0 else "cr", 0, 0)]
+    return True
+
+
+def fill_rounded(st: Statement, options: ReaderOptions) -> None:
+    """Rounded amounts get their paise back from the balances. The bank's printed totals may be the sum of the
+    rounded amounts: matched as printed first, then counted as the exact ones."""
+    tx = st.transactions
+    limit = (WHOLE_ROUNDING if _looks_whole(tx) else ROUNDING if options.amounts_rounded or _looks_rounded(tx) else None)
+    if limit is None:
+        return
+    printed = sum((t.debit for t in tx), ZERO), sum((t.credit for t in tx), ZERO)
+    _fill_rounded_amounts(tx, limit)
+    opening = st.opening_balance if st.opening_balance is not None else st.printed_opening
+    if opening is not None and tx[0].balance is not None:  # the first entry has no balance before it but this
+        _fill_rounded_amounts([Transaction(date=tx[0].date, description="", balance=opening), tx[0]], limit)
+    if st.printed_total_debit == printed[0]:
+        st.printed_total_debit = sum((t.debit for t in tx), ZERO)
+    if st.printed_total_credit == printed[1]:
+        st.printed_total_credit = sum((t.credit for t in tx), ZERO)
 
 
 def _add_carried_over(geo: PageGeometry, table: Table, start_y: float, last: RawRow) -> set[int]:
@@ -702,7 +754,7 @@ def _add_row(st: Statement, row: RawRow, opt: ReaderOptions, lost: list[Lost] | 
         debit, credit = (abs(amount), ZERO) if side == "dr" else (ZERO, abs(amount))
     else:
         _split_stacked(row, lost)
-        debit = _money_cell(row, "debit")
+        debit = _debit_cell(row)
         credit = _money_cell(row, "credit")
         if debit is None or credit is None:
             st.warnings.append(

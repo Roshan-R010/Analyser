@@ -136,3 +136,38 @@ def test_save_unlocked_makes_a_copy_that_opens_without_a_password(tmp_path):
             assert len(pdf.pages) > 0
         return
     pytest.skip("no private locked statement with a known password")
+
+
+@pytest.mark.parametrize("status,repaired,words", [(service.SUSPICIOUS, False, "SUSPICIOUS"), (service.OK, True, "repaired")])
+def test_suspicious_and_repaired_statements_come_to_the_owner_too(tmp_path, monkeypatch, status, repaired, words):
+    c, _ = customer(tmp_path, monkeypatch, outcome_status=status)
+    monkeypatch.setattr(tgbot.service, "read_file", lambda path, password=None: service.FileOutcome(
+        status, path.name, "ICICI", repaired=repaired))
+    c.run(tgbot.on_document, document=doc_for(b"%PDF-1.4 X", "a.pdf"))
+    assert len(c.sent_docs) == 1 and words in c.sent_docs[0][3] and str(ME) in c.sent_docs[0][3]
+    assert "ICICI" in c.said[-1]  # the customer sees what they always did
+
+
+def test_they_stop_coming_when_switched_off(tmp_path, monkeypatch):
+    monkeypatch.setenv("SEND_FOR_REVIEW", "off")
+    for status in (service.SUSPICIOUS, service.REJECTED):
+        c, _ = customer(tmp_path / status, monkeypatch, outcome_status=status) if (tmp_path / status).mkdir() is None else None
+        c.run(tgbot.on_document, document=doc_for(b"%PDF-1.4 X", "a.pdf"))
+        assert len(c.sent_docs) == (status == service.REJECTED)  # one we cannot read always comes
+
+
+def test_a_clean_statement_is_not_sent(tmp_path, monkeypatch):
+    c, _ = customer(tmp_path, monkeypatch, outcome_status=service.OK)
+    c.run(tgbot.on_document, document=doc_for(b"%PDF-1.4 X", "a.pdf"))
+    assert not c.sent_docs
+
+
+def test_a_statement_claude_repaired_is_marked(monkeypatch):
+    from types import SimpleNamespace as N
+
+    from analyser import repair
+    loaded = N(statement=N(bank="icici"))
+    monkeypatch.setattr(repair, "repair", lambda *a, **k: N(fixed=[1], loaded=loaded))
+    monkeypatch.setattr(service, "_judge", lambda path, ls: service.FileOutcome(service.OK, "a.pdf", "", ls))
+    before = service.FileOutcome(service.CHECK, "a.pdf", "", loaded)
+    assert service._repaired_known(Path("a.pdf"), None, before, object()).repaired

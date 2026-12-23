@@ -979,7 +979,7 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
             if password:
                 s.password = password  # the next statement of this borrower is probably locked with it too
             s.files.append(outcome)
-            if getattr(outcome.loaded, "new_layout", "") or outcome.status == service.CHECK:
+            if getattr(outcome.loaded, "new_layout", "") or outcome.status == service.CHECK or _for_review(outcome):
                 await _send_to_developer(update, context, path, password, outcome)  # so the layout gets fixed
             mark = "⚠" if outcome.status in (service.SUSPICIOUS, service.CHECK) else "✓"
             await update.effective_message.reply_text(f"{mark} {name}\n{outcome.message}", reply_markup=AFTER_STATEMENT)
@@ -995,6 +995,13 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
         await _read(update, context, nxt, s.password, remembered=s.password is not None)
 
 
+def _for_review(outcome: service.FileOutcome) -> bool:
+    """While the readers are new, the owner also sees what was marked SUSPICIOUS (is it our reader?) and what
+    step 2c repaired. SEND_FOR_REVIEW=off in .env stops these; statements we cannot read always come."""
+    return (os.environ.get("SEND_FOR_REVIEW", "").strip().lower() != "off"
+            and (outcome.status == service.SUSPICIOUS or outcome.repaired))
+
+
 async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path,
                              password: str | None, outcome: service.FileOutcome) -> bool:
     """Pass a statement we cannot read, or one read only by a new-layout step, to the developer, unlocked
@@ -1003,7 +1010,7 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
     user_id = update.effective_user.id
     new_layout = getattr(outcome.loaded, "new_layout", "") if outcome.ok else ""
     wanted = (service.REJECTED, service.UNREADABLE, service.CHECK)
-    if not admin or admin == user_id or not (new_layout or outcome.status in wanted):
+    if not admin or admin == user_id or not (new_layout or outcome.status in wanted or _for_review(outcome)):
         return False
     with path.open("rb") as fh:
         if fh.read(5) != b"%PDF-" and not is_excel(path):  # not a statement at all: nothing to add support for
@@ -1020,6 +1027,12 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
                        f"Read with gaps for {user_id}: the report was made. Some amounts sit off their rows or "
                        f"could not be read.\n{outcome.message[:300]}"
                        if outcome.status == service.CHECK else
+                       f"Marked SUSPICIOUS for {user_id}: the report was made. Check it is the statement and not our "
+                       f"reader.\n{outcome.message[:300]}"
+                       if outcome.status == service.SUSPICIOUS else
+                       f"Misplaced entries repaired for {user_id}: the report was made. The layout needs a look.\n"
+                       f"{outcome.message[:300]}"
+                       if outcome.repaired else
                        f"Unsupported statement from {user_id}\n{outcome.status}: {outcome.message[:300]}\n"
                        f"When it works, reply /sendreport to this message (or send /notify {user_id} to "
                        "ask them to send it again).") + FORWARD_NOTE

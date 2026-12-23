@@ -30,6 +30,7 @@ class FileOutcome:
     name: str
     message: str  # plain words for the person, safe to show
     loaded: LoadedStatement | None = None
+    repaired: bool = False  # a known bank whose misplaced entries step 2c put right: the reader needs a look
 
     @property
     def ok(self) -> bool:
@@ -109,7 +110,11 @@ def _repaired_known(path: Path, password: str | None, outcome: FileOutcome, layo
         result = repair(path, password, outcome.loaded, layout_reader)
     except Exception:  # noqa: BLE001 - never worse than without it
         return outcome
-    return _judge(path, result.loaded) if result.fixed else outcome
+    if not result.fixed:
+        return outcome
+    judged = _judge(path, result.loaded)
+    judged.repaired = True
+    return judged
 
 
 def _read_new_layout(path: Path, password: str | None, layout_reader) -> FileOutcome | None:

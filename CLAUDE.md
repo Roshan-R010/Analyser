@@ -59,7 +59,9 @@ row and hands each row to the PDF reader's row builder. If the balances only fol
 exchanged on every row, the headings were reversed (Axis's CSV does this) and the report says so. Claude names
 the headings only when ours read nothing. `page_no` is then the sheet's row (`Statement.place`). An ".xls"
 that is really a web page, XML or tabbed text is read too. An unknown bank with a few rows off gets a report with
-"check row X" (never SUSPICIOUS), not a refusal. A name we are not sure of is left blank. `.csv`: not yet.
+"check row X" (never SUSPICIOUS), not a refusal. When one row an entry does not add up, or shows cut dates, `excel_spread.py` puts
+entries back together that run over several rows (a PDF turned into Excel: page breaks, amounts a row higher or
+lower, cut dates and amounts). An entry left unread counts as a break (`_unread`), so a part never passes as the whole. A name we are not sure of is left blank. `.csv`: not yet.
 
 When 2a/2b works, the owner gets the PDF and a suggested profile. Profiles are never saved automatically:
 the owner adds them to `readers/profiles/` by hand.

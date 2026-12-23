@@ -261,3 +261,49 @@ def test_normal_paise_amounts_are_not_taken_for_rounded():
     # a gap bigger than rounding can explain is a real mismatch, never rounding
     wrong = [_tx(credit="1000", balance="1000.00"), _tx(debit="96.8", balance="902.00")]
     assert not _looks_rounded(wrong)
+
+
+def _whole_rupees(n=12, wrong=None):
+    """Amounts printed to the rupee, balances exact: 96.76 out is printed "97"."""
+    balance, tx = D("5000.00"), []
+    for i in range(n):
+        exact = D("96.76") if i % 3 else D("250.31")
+        balance += exact if i % 3 == 0 else -exact
+        shown = str(exact.quantize(D(1)))
+        if i == wrong:
+            balance += D("40")
+        tx.append(_tx(**{"credit" if i % 3 == 0 else "debit": shown}, balance=str(balance)))
+    return tx
+
+
+def _filled(tx, **known):
+    from analyser.model import Statement
+    from analyser.readers.generic import ReaderOptions, fill_rounded
+    st = Statement(bank="x", transactions=tx, **known)
+    fill_rounded(st, ReaderOptions())
+    return st
+
+
+def test_amounts_rounded_to_whole_rupees_take_their_paise_from_the_balance():
+    st = _filled(_whole_rupees(), opening_balance=D("5000.00"))
+    assert [t.debit or t.credit for t in st.transactions[:3]] == [D("250.31"), D("96.76"), D("96.76")]
+
+
+def test_a_wrong_amount_among_whole_rupees_still_shows():
+    from analyser.verify import verify
+    st = _filled(_whole_rupees(wrong=6), opening_balance=D("5000.00"))
+    assert [b.index for b in verify(st).breaks] == [6]
+
+
+def test_one_small_mismatch_among_whole_amounts_is_not_called_rounding():
+    tx = [_tx(credit="100", balance=str(D(1000) + 100 * i + (D("0.40") if i > 5 else 0))) for i in range(12)]
+    assert all(t.credit == 100 for t in _filled(tx).transactions)
+
+
+def test_printed_totals_of_rounded_amounts_are_matched():
+    from analyser.verify import verify
+    tx = _whole_rupees()
+    totals = {"printed_total_debit": sum(t.debit for t in tx), "printed_total_credit": sum(t.credit for t in tx)}
+    assert verify(_filled(tx, opening_balance=D("5000.00"), **totals)).ok
+    totals["printed_total_debit"] += 100
+    assert not verify(_filled(_whole_rupees(), opening_balance=D("5000.00"), **totals)).ok

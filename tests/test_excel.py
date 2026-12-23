@@ -547,3 +547,319 @@ def test_the_real_icici_xls():
     out = service.read_file(path)
     st = out.loaded.statement
     assert out.status == service.OK and st.bank == "icici" and len(st.transactions) == 140 and st.account_holder
+
+
+# ---------------------------------------------------------------- odd formats first met in PDFs
+
+ODD_TOP = [["Account Name : RAMESH TRADERS"], ["Account No : 112233445566"]]
+WIDE = ["Date", "Particulars", "Withdrawal", "Deposit", "Balance"]
+ONE = ["Date", "Particulars", "Amount", "Balance"]
+
+
+def entries(start="1000", n=12):
+    """(date, words, money out, money in, balance): 150.35 out on every third day, 260.76 in on the others."""
+    out, balance = [], D(start)
+    for i in range(n):
+        dr, cr = (D("150.35"), D(0)) if i % 3 == 1 else (D(0), D("260.76"))
+        balance += cr - dr
+        out.append((f"{i + 1:02d}/06/2026", f"NEFT/P{i}", dr, cr, balance))
+    return out
+
+
+def read_odd(tmp_path, rows, head=WIDE, ifsc="KARB0000123"):
+    out = service.read_file(book(tmp_path, [*ODD_TOP, [f"IFSC : {ifsc}"], head, *rows]))
+    assert out.status == service.OK, out.message
+    return out.loaded.statement
+
+
+def truth(rows):
+    return [(r[2], r[3], r[4]) for r in rows]
+
+
+@pytest.mark.parametrize("style", ["{}(Dr)|{}(Cr)", "{} Dr|{} Cr", "{}dr|{}cr", "Dr {}|Cr {}"])
+def test_dr_and_cr_stuck_to_the_amounts_in_their_own_columns(tmp_path, style):
+    dr, cr = style.split("|")
+    rows = entries()
+    st = read_odd(tmp_path, [[d, w, dr.format(o) if o else None, cr.format(i) if i else None, cr.format(b)]
+                             for d, w, o, i, b in rows])
+    assert figures(st) == truth(rows) and st.reversal_total == 0
+
+
+@pytest.mark.parametrize("ifsc", ["KARB0000123", "UBIN0531234"])
+def test_amounts_rounded_to_one_decimal_get_their_paise_from_the_balances(tmp_path, ifsc):
+    rows = entries()
+    st = read_odd(tmp_path, [[d, w, f"{o:.1f}" if o else None, f"{i:.1f}" if i else None, str(b)]
+                             for d, w, o, i, b in rows], ifsc=ifsc)
+    assert figures(st)[1:] == truth(rows)[1:]
+
+
+@pytest.mark.parametrize("minus", ["-{}", "−{}", "({})", "{}-"])
+def test_one_amount_column_where_a_minus_is_money_out(tmp_path, minus):
+    rows = entries()
+    st = read_odd(tmp_path, [[d, w, minus.format(o) if o else str(i), str(b)] for d, w, o, i, b in rows], ONE)
+    assert figures(st) == truth(rows)
+
+
+def test_one_amount_column_where_a_minus_is_money_in(tmp_path):
+    rows = entries()
+    st = read_odd(tmp_path, [[d, w, str(o) if o else f"-{i}", str(b)] for d, w, o, i, b in rows], ONE)
+    assert figures(st) == truth(rows)
+
+
+def test_amounts_with_no_sign_and_no_side_are_not_guessed(tmp_path):
+    out = service.read_file(book(tmp_path, [*ODD_TOP, ONE, *[[d, w, str(o or i), str(b)] for d, w, o, i, b in entries()]]))
+    assert out.status == service.REJECTED
+
+
+@pytest.mark.parametrize("ifsc", ["YESB0000123", "KARB0000123"])
+def test_entries_posted_together_share_one_balance(tmp_path, ifsc):
+    rows = [list(r) for r in entries()]
+    rows[4][0], rows[4][4] = rows[5][0], rows[5][4]  # same day, both print the balance after the two
+    st = read_odd(tmp_path, [[d, w, str(o), str(i), str(b)] for d, w, o, i, b in rows], ifsc=ifsc)
+    assert figures(st) == truth(rows)
+
+
+def test_a_wrong_balance_is_not_taken_for_a_shared_one(tmp_path):
+    rows = [[d, w, str(o), str(i), str(b)] for d, w, o, i, b in entries()]
+    rows[4][0], rows[4][4], rows[5][3] = rows[5][0], rows[5][4], "999.00"
+    ls = load_excel(book(tmp_path, [*ODD_TOP, ["IFSC : KARB0000123"], WIDE, *rows]))
+    assert not ls.check.ok
+
+
+@pytest.mark.parametrize("cell,value", [(".00", "0"), ("−150.35", "-150.35"), ("10,000.00-", "-10000")])
+def test_balances_written_in_odd_ways(tmp_path, cell, value):
+    b = D(value)
+    rows = [["01/06/2026", "A", None, "100.00", str(b + 50)], ["02/06/2026", "B", "50.00", None, cell],
+            ["03/06/2026", "C", None, "70.00", str(b + 70)], ["04/06/2026", "D", None, "5.00", str(b + 75)]]
+    assert read_odd(tmp_path, rows).transactions[1].balance == b
+
+
+def test_10000cr_in_one_amount_column(tmp_path):
+    rows = entries()
+    st = read_odd(tmp_path, [[d, w, f"{o}dr" if o else f"{i}cr", str(b)] for d, w, o, i, b in rows], ONE)
+    assert figures(st) == truth(rows)
+
+
+def test_an_account_number_with_masked_middle_digits(tmp_path):
+    rows = [[d, w, str(o), str(i), str(b)] for d, w, o, i, b in entries()]
+    ls = load_excel(book(tmp_path, [["Account Name : RAMESH TRADERS"], ["Account No : 358XXXXXXXX813"], WIDE, *rows]))
+    assert ls.statement.account_no == "358XXXXXXXX813"
+
+
+# ---------------------------------------------------------------- one entry over several rows (a PDF turned into Excel)
+
+NARROW = ["Date", "Particulars", "Chq No", "Withdrawal", "Deposit", "Balance"]
+
+
+def plain(rows):
+    return [[d, w, None, str(o) if o else None, str(i) if i else None, str(b)] for d, w, o, i, b in rows]
+
+
+def read_spread(tmp_path, body, rows, head=(NARROW,), ifsc="KARB0000123"):
+    out = service.read_file(book(tmp_path, [*ODD_TOP, [f"IFSC : {ifsc}"], *head, *body]))
+    assert out.status == service.OK, out.message
+    st = out.loaded.statement
+    assert figures(st) == truth(rows)
+    assert [f"{t.date:%d/%m/%Y}" for t in st.transactions] == [r[0] for r in rows]
+    return st
+
+
+@pytest.mark.parametrize("cut", [6, 8, 9])
+def test_a_date_cut_over_two_rows(tmp_path, cut):
+    """"01/06/20" + "26" must be 2026, never the year 2020."""
+    rows = entries()
+    body = [x for r in plain(rows) for x in ([r[0][:cut], r[1], *r[2:]], [r[0][cut:], "MORE"])]
+    assert read_spread(tmp_path, body, rows).transactions[0].description == "NEFT/P0 MORE"
+
+
+def test_text_above_and_below_the_row_with_the_amounts(tmp_path):
+    rows = entries()
+    body = [x for i, r in enumerate(plain(rows))
+            for x in ([None, f"UPI/{i}/SOMEONE"], [r[0], None], [None, None, *r[2:]], [None, f"PERSON {i}"])]
+    st = read_spread(tmp_path, body, rows)
+    assert [t.description for t in st.transactions] == [f"UPI/{i}/SOMEONE PERSON {i}" for i in range(12)]
+
+
+@pytest.mark.parametrize("lower", [True, False])
+def test_an_amount_on_the_row_below_or_above_its_entry(tmp_path, lower):
+    rows, body = entries(), []
+    for i, r in enumerate(plain(rows)):
+        if i in (1, 5, 8):
+            alone = [None, None, None, r[3], r[4], None]
+            rest = [*r[:3], None, None, r[5]]
+            body += [rest, alone] if lower else [alone, rest]
+        else:
+            body.append(r)
+    read_spread(tmp_path, body, rows)
+
+
+def test_an_entry_cut_by_a_page_break(tmp_path):
+    rows = entries()
+    p = plain(rows)
+    body = [*p[:5], [p[5][0][:6], p[5][1], *p[5][2:]], ["Page 1 of 2"], ["Generated on 30/06/2026"], NARROW,
+            [p[5][0][6:], "REST"], *p[6:]]
+    assert read_spread(tmp_path, body, rows).transactions[5].description == "NEFT/P5 REST"
+
+
+def test_a_heading_over_three_rows(tmp_path):
+    rows = entries()
+    head = [["Transaction", "Particulars", "Cheque", "Withdrawal", "Deposit", "Balance"],
+            ["Date", None, "Number", "Amount", "Amount", "(INR)"], ["(dd/mm/yyyy)", None, None, "(INR)", "(INR)", None]]
+    read_spread(tmp_path, plain(rows), rows, head)
+
+
+def test_unread_entries_never_pass_as_every_balance_adds_up(tmp_path):
+    rows = plain(entries())
+    for r in rows[:8]:
+        r[0] = "??"
+    for ifsc in ("KARB0000123", "UTIB0000842"):
+        out = service.read_file(book(tmp_path, [*ODD_TOP, [f"IFSC : {ifsc}"], NARROW, *rows]))
+        assert out.status == service.REJECTED
+
+
+def test_one_entry_with_no_date_at_the_end_is_shown_as_a_row_to_check(tmp_path):
+    rows = plain(entries())
+    rows[-1][0] = "??"
+    out = service.read_file(book(tmp_path, [*ODD_TOP, ["IFSC : UTIB0000842"], NARROW, *rows]))
+    assert out.status == service.CHECK and "16" in out.message
+
+
+def test_a_totals_row_without_a_label_is_not_an_unread_entry(tmp_path):
+    rows = entries()
+    total = [None, None, None, str(sum(r[2] for r in rows)), str(sum(r[3] for r in rows)), str(rows[-1][4])]
+    read_spread(tmp_path, [*plain(rows), total], rows)
+
+
+def test_a_dated_row_without_money_is_not_an_entry(tmp_path):
+    rows = entries()
+    body = [x for r in plain(rows) for x in (r, [r[0], "VALUE DATE"])]
+    assert len(read_spread(tmp_path, body, rows).transactions) == 12
+
+
+def test_paise_cut_onto_the_row_below(tmp_path):
+    """ICICI: "1,23,456." with "19" under it."""
+    rows = entries("123456.19")
+    body = [x for r in plain(rows) for x in ([*r[:5], f"{D(r[5]):,.2f}"[:-2]], [None, "MORE", None, None, None, r[5][-2:]])]
+    read_spread(tmp_path, body, rows)
+
+
+def test_account_details_repeated_at_a_page_break_are_not_part_of_an_entry(tmp_path):
+    rows = entries()
+    p = plain(rows)
+    notes = [["CURRENCY", ":", "INR"], ["Opening Balance", "Total Debit", "Total Credit", "Closing Balance"],
+             ["1,000.00", "601.40", "2,086.08", "2,484.68"]]
+    head = [["Transaction", *NARROW[1:]], ["Date"]]
+    st = read_spread(tmp_path, [*p[:5], ["Page 1 of 2"], *notes, *head, *p[5:]], rows, head)
+    assert st.transactions[4].description == "NEFT/P4"
+
+
+def test_an_opening_balance_a_paisa_off_is_the_banks_own_rounding(tmp_path):
+    """SBI prints "BROUGHT FORWARD 1,23,456.46" above an entry that needs 1,23,456.45."""
+    rows = entries()
+    read_spread(tmp_path, [[None, "BROUGHT FORWARD", None, None, None, "1000.01"], *plain(rows)], rows)
+
+
+def test_a_bank_named_in_a_payment_is_not_taken_for_the_accounts_bank(tmp_path):
+    rows = entries()
+    body = [x for r in plain(rows) for x in ([r[0], "UPI AXIS BANK"], [r[0], None, *r[2:]])]
+    out = service.read_file(book(tmp_path, [*ODD_TOP, NARROW, *body]))
+    assert out.status == service.OK and "axis" not in out.loaded.statement.bank.lower()
+
+
+def test_only_the_dates_that_fit_one_row_being_read_is_not_a_whole_statement(tmp_path):
+    """ICICI, turned into Excel: "02-Jan-" / "2026" is cut, "01-Jul-2026" is not, and the description column has
+    a name of its own. July alone added up and was called complete."""
+    rows = entries()
+    p = plain(rows)
+    body = [x for i, r in enumerate(p) for x in (
+        ([r[0], *r[1:]], [None, "MORE"]) if 3 <= i <= 8 else ([r[0][:6], *r[1:]], [r[0][6:], "MORE"]))]
+    read_spread(tmp_path, body, rows, [["Date", "Story", *NARROW[2:]]])
+
+
+@pytest.mark.parametrize("below", [1, 4])
+def test_one_line_above_every_entry_and_any_number_below(tmp_path, below):
+    """SBI: "WDL TFR" above the dated row, the payment's words below it."""
+    rows = entries()
+    def body(part):
+        return [x for i, r in part for x in ([None, "WDL TFR"], r, *[[None, f"L{n}"] for n in range(below + i % 3)])]
+    p = list(enumerate(plain(rows)))
+    st = read_spread(tmp_path, [*body(p[:4]), NARROW, *body(p[4:8]), NARROW, *body(p[8:])], rows)
+    assert [t.description for t in st.transactions] == [
+        " ".join(["WDL TFR", f"NEFT/P{i}", *[f"L{n}" for n in range(below + i % 3)]]) for i in range(12)]
+
+
+def test_a_description_going_on_after_the_page_break_when_text_starts_on_the_dated_row(tmp_path):
+    rows = entries()
+    p = plain(rows)
+    body = [x for i, r in enumerate(p) for x in ([r[0][:8], *r[1:]], *([NARROW] if i in (3, 7) else []), [r[0][8:], f"TO {i}"])]
+    st = read_spread(tmp_path, body, rows)
+    assert [t.description for t in st.transactions] == [f"NEFT/P{i} TO {i}" for i in range(12)]
+
+
+def test_a_second_heading_row_that_is_a_heading_by_itself_keeps_the_names_above(tmp_path):
+    """ICICI: "Description" stands above, "date | (Dr) | (Cr) | Balance" below."""
+    rows = entries()
+    head = [["Transaction", "Description", "Cheque No", "Withdrawal", "Deposit", "Available"],
+            ["date", None, None, "(Dr)", "(Cr)", "Balance"]]
+    st = read_spread(tmp_path, plain(rows), rows, head)
+    assert st.transactions[0].description == "NEFT/P0"
+
+
+def test_several_statements_in_one_sheet_have_their_printed_totals_added_up(tmp_path):
+    rows = entries()
+    p = plain(rows)
+    def part(rs):
+        t = [sum(D(r[c] or 0) for r in rs) for c in (3, 4)]
+        opening = D(rs[0][5]) - D(rs[0][4] or 0) + D(rs[0][3] or 0)
+        return [["Opening Balance", "Total Debit", "Total Credit", "Closing Balance"],
+                [f"{v:,.2f}" for v in (opening, *t, D(rs[-1][5]))], NARROW, *rs]
+    st = read_spread(tmp_path, [*part(p[:5]), *part(p[5:])], rows, (), ifsc="IDFB0080101")
+    assert st.printed_total_debit == sum(r[2] for r in rows)
+
+
+def test_a_payment_that_starts_on_the_row_above_is_not_given_to_the_entry_before(tmp_path):
+    """Axis: one-line entries on the dated row, longer ones start on the row above it."""
+    rows = entries()
+    body = [x for i, r in enumerate(plain(rows)) for x in (
+        [r] if i % 4 == 0 else [[None, f"UPI/P2A/60000000000{i}/SOMEONE"], [r[0], "PAID/BANK", *r[2:]]])]
+    st = read_spread(tmp_path, body, rows)
+    assert [t.description for t in st.transactions] == [
+        f"NEFT/P{i}" if i % 4 == 0 else f"UPI/P2A/60000000000{i}/SOMEONE PAID/BANK" for i in range(12)]
+
+
+def test_the_banks_totals_after_the_closing_balance_are_not_an_entry(tmp_path):
+    rows = entries()
+    body = [x for i, r in enumerate(plain(rows)) for x in ([None, "WDL TFR"], [r[0], None, *r[2:]], [None, f"P{i}"])]
+    foot = [[None, "CLOSING BALANCE", None, None, None, str(rows[-1][4])], [None, "Statement summary"],
+            [None, None, None, "2086.08", None, str(rows[-1][4])], [None, "Please keep this safe"]]
+    read_spread(tmp_path, [*body, *foot], rows)
+
+
+def test_the_same_summary_printed_on_every_page_is_counted_once(tmp_path):
+    rows = entries()
+    p = plain(rows)
+    summary = [["Opening Balance", "Total Debit", "Total Credit", "Closing Balance"],
+               ["1,000.00", "601.40", "2,086.08", "2,484.68"]]
+    st = read_spread(tmp_path, [*summary, NARROW, *p[:5], *summary, NARROW, *p[5:]], rows, (), ifsc="IDFB0080101")
+    assert st.printed_total_debit == D("601.40")
+
+
+def test_a_minus_for_money_out_in_a_pdf_too():
+    from analyser.model import Statement
+    from analyser.readers.generic import CellLine, RawRow, ReaderOptions, _add_row, sides_from_minus
+    rows = [RawRow({f: [CellLine(t, 0, 0)] for f, t in zip(("date", "description", "amount", "balance"), r)}, {}, 1, 0.0)
+            for r in (("01/06/2026", "A", "-50.00", "950.00"), ("02/06/2026", "B", "20.00", "970.00"))]
+    st = Statement(bank="x")
+    assert sides_from_minus(rows)
+    for r in rows:
+        _add_row(st, r, ReaderOptions())
+    assert figures(st) == [(D(50), D(0), D(950)), (D(0), D(20), D(970))]
+    rows[0].cells["amount"] = [CellLine("50.00 Dr", 0, 0)]
+    rows[0].cells.pop("drcr"), rows[1].cells.pop("drcr")
+    assert not sides_from_minus(rows)  # the bank says which side: left alone
+
+
+def test_amounts_rounded_to_whole_rupees(tmp_path):
+    rows = entries()
+    st = read_odd(tmp_path, [[d, w, f"{o:.0f}" if o else None, f"{i:.0f}" if i else None, str(b)] for d, w, o, i, b in rows])
+    assert figures(st)[1:] == truth(rows)[1:]
