@@ -51,12 +51,51 @@ def read_file(path: str | Path, password: str | None = None, layout_reader=None)
     report, marked). An unknown bank or a layout we cannot read: tried again with our other banks'
     settings, then with Claude naming the columns (layout_reader, when given: see new_layout); OK only
     when every balance adds up, else REJECTED, never put in a report."""
+    from analyser.excel import is_excel
+    if is_excel(path):
+        return _read_excel(Path(path), password, layout_reader)
     outcome = _read_known(Path(path), password)
     if outcome.status in (CHECK, SUSPICIOUS, REJECTED) and layout_reader is not None and outcome.loaded is not None:
         outcome = _repaired_known(Path(path), password, outcome, layout_reader)
     if outcome.status != REJECTED:
         return outcome
     return _read_new_layout(Path(path), password, layout_reader) or outcome
+
+
+EXCEL_NOTE = "\nRead from an Excel file, which can be edited: ask for the bank's PDF before relying on it."
+
+
+def _read_excel(path: Path, password: str | None, layout_reader) -> FileOutcome:
+    """An Excel statement: our own heading names first (free), then Claude naming the headings, only when ours
+    could not read the sheet at all. Like PDFs, a new bank is used only when every balance adds up."""
+    from analyser.excel import load_excel, sheet_text
+    from analyser.new_layout import CLAUDE_NOTE, POOL_NOTE, build_profile, fill_details
+
+    outcome = _read_known(path, password)
+    loaded = outcome.loaded
+    if loaded is None:
+        return outcome
+    note = POOL_NOTE
+    if layout_reader is not None and (outcome.status == REJECTED
+                                      or loaded.new_layout and not loaded.statement.account_holder):
+        try:
+            hint = layout_reader.read(sheet_text(path, password))
+            if hint is not None and outcome.status == REJECTED:
+                again = load_excel(path, password, hint)
+                if again.new_layout:  # every balance adds up
+                    loaded, note = again, CLAUDE_NOTE
+            elif hint is not None:
+                fill_details(loaded, hint)
+        except Exception:  # noqa: BLE001 - never worse than without Claude
+            pass
+    if loaded.new_layout:
+        loaded.suggested_profile = build_profile(loaded)
+        outcome = _ok(path, loaded, note)
+    if loaded.statement.columns_swapped:
+        outcome.message += "\nThe file has its debit and credit headings reversed, so they were read by the balance."
+    if outcome.ok:
+        outcome.message += EXCEL_NOTE
+    return outcome
 
 
 def _repaired_known(path: Path, password: str | None, outcome: FileOutcome, layout_reader) -> FileOutcome:
@@ -159,7 +198,8 @@ def _off_text(loaded: LoadedStatement) -> str:
 
 def _check_by_hand(loaded: LoadedStatement) -> str:
     pages = check_pages(loaded)
-    return f" Check {'page' if len(pages) == 1 else 'pages'} {page_list(pages)} by hand." if pages else ""
+    place = loaded.statement.place
+    return f" Check {place if len(pages) == 1 else place + 's'} {page_list(pages)} by hand." if pages else ""
 
 
 def _read_known(path: Path, password: str | None) -> FileOutcome:
@@ -181,7 +221,7 @@ def _read_known(path: Path, password: str | None) -> FileOutcome:
 def _judge(path: Path, loaded: LoadedStatement) -> FileOutcome:
     st = loaded.statement
     pages = page_list(check_pages(loaded))
-    to_check = f" Pages to check by hand: {pages}." if pages else ""
+    to_check = f" {st.place.title()}s to check by hand: {pages}." if pages else ""
     if st.bank == UNKNOWN:  # even when its balances add up: only banks we have a profile for go in a report
         return FileOutcome(REJECTED, path.name, UNKNOWN_FORMAT_MESSAGE, loaded)
     if loaded.supported:

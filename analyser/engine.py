@@ -178,7 +178,15 @@ class TooLong(StatementError):
 
 def load_statement(path: str | Path, password: str | None = None, statement_no: int = 1,
                    with_picture: bool = False, known_only: bool = False) -> LoadedStatement:
-    """known_only: refuse a bank we have no profile for straight away, before the slow page reading."""
+    """known_only: refuse a bank we have no profile for straight away, before the slow page reading.
+    An Excel file goes to excel.load_excel."""
+    from analyser.excel import NOT_EXCEL, is_excel, load_excel
+    if is_excel(path):
+        return load_excel(path, password)
+    if Path(path).suffix.lower() in (".xls", ".xlsx") and Path(path).is_file():
+        with Path(path).open("rb") as f:
+            if f.read(5) != b"%PDF-":  # some banks' ".xls" is a web page or plain text
+                raise StatementError(NOT_EXCEL)
     profiles = {p.id: p for p in load_profiles()}
     with open_statement(path, password) as pdf:
         if len(pdf.pages) > MAX_PAGES:

@@ -39,7 +39,7 @@
     <p><b>Statement {{ s.statement_no }}: the numbers do not add up.</b>
       {% if s.breaks %}{{ s.breaks }} of {{ s.rows }} {{ "entry does" if s.rows == 1 else "entries do" }} not add up{% if s.off_by %}, ₹{{ s.off_by|inr2 }} off in all{% endif %}: each is listed below under "Where it does not add up".
       {% else %}{% for p in s.problems %}{{ p }}. {% endfor %}{% endif %}</p>
-    {% if s.pages %}<p><b>Pages to check by hand: {{ s.pages }}</b></p>{% endif %}
+    {% if s.pages %}<p><b>{{ s.place|title }}s to check by hand: {{ s.pages }}</b></p>{% endif %}
     <ul>{% for w in s.what_might_be_wrong %}<li>{{ w }}</li>{% endfor %}</ul>
     {% endfor %}
     <p class="muted">The figures in this report are read from the statement as printed. Treat them with care until the original is checked.</p>
@@ -47,7 +47,7 @@
 </div>
 {% elif r.to_check %}
 <div class="verdict warn">
-  <div class="vtitle">{% for s in r.to_check %}Check {{ 'pages' if s.many_pages else 'page' }} {{ s.pages }}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>
+  <div class="vtitle">{% for s in r.to_check %}Check {{ s.place }}{{ 's' if s.many_pages }} {{ s.pages }}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>
   <div class="vtext">
     {% for s in r.to_check %}
     <p>{% if r.statements|length > 1 %}<b>Statement {{ s.statement_no }}:</b> {% endif %}{{ s.breaks }} of {{ s.rows }}
@@ -77,6 +77,11 @@
   <div><div class="label">Statements</div><div class="mid">{{ r.statements|length }}</div></div>
 </div>
 
+{% for s in r.statements if s.statement.source == "excel" %}
+<p class="note"><b>Statement {{ s.statement.statement_no }} was made from an Excel file, which can be edited.</b>
+Ask for the bank's PDF before relying on it.{% if s.statement.columns_swapped %}
+The file has its debit and credit headings reversed; they were read by the balance, which every entry follows.{% endif %}</p>
+{% endfor %}
 {% for s in r.statements if s.second_reading %}
 <p class="note">Statement {{ s.statement.statement_no }} added up only with a second reading method ({{ s.second_reading }}).
 No figure was changed. Compare names and a few entries with the original.</p>
@@ -88,14 +93,15 @@ compare them with the original.</p>
 {% endfor %}
 {% for s in r.statements if s.new_layout %}
 <p class="note">Statement {{ s.statement.statement_no }}: New bank layout, {{ 'set up with AI' if s.new_layout == 'claude' else 'read automatically' }}.
-Every figure comes from the PDF and every balance adds up; check the name and a few entries.</p>
+Every figure comes from the {{ "Excel file" if s.statement.source == "excel" else "PDF" }} and every balance adds up; check the name and a few entries.</p>
 {% endfor %}
 
 {% if suspicion_page.blocks %}
 <h2 class="sec">Where it does not add up</h2>
 {{ block_table(suspicion_page.cols, suspicion_page.blocks) }}
 <p class="note">"Should be" is the balance before the entry plus the entry. "Printed" is what the statement shows.
-Page numbers are the page of the statement PDF.</p>
+{% if r.suspicious|selectattr('place', 'equalto', 'page')|list %}Page numbers are the page of the statement PDF.{% endif %}
+{% if r.suspicious|selectattr('place', 'equalto', 'row')|list %}Row numbers are the row of the Excel sheet.{% endif %}</p>
 {% endif %}
 
 <h2 class="sec">Statements</h2>

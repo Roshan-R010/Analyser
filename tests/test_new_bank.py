@@ -278,6 +278,27 @@ def test_labels_headings_ifsc_bank_code_and_dates_stay_for_claude():
         assert kept in hidden, kept
 
 
+ENTRY = "[x=40] 02/02/2026  [x=120] SOMEONE  [x=300] 500.00  [x=460] 1,500.00"
+
+
+def test_the_line_above_the_first_entry_stays_whatever_its_names():
+    for between in ("", "[x=120] BROUGHT FORWARD  [x=460] 1,000.00\n"):
+        page = f"[x=40] SRI VELAN\n[x=40] Day  [x=120] Story  [x=300] Taken  [x=380] Given  [x=460] Left\n{between}{ENTRY}"
+        hidden = hide_private(page)
+        assert "Day  [x=120] Story  [x=300] Taken  [x=380] Given  [x=460] Left" in hidden
+        assert "VELAN" not in hidden and "SOMEONE" not in hidden and "FORWARD" not in hidden
+
+
+def test_customer_details_right_above_the_first_entry_are_still_hidden():
+    for line in ("[x=40] SIVAKUMAR ARUMUGAM", "[x=40] SIVAKUMAR  [x=300] SALEM",
+                 "[x=40] Name  [x=120] SIVAKUMAR  [x=300] Branch  [x=380] SALEM  [x=460] X",
+                 "[x=40] SIVAKUMAR  [x=120] 14 KAMARAJ NAGAR  [x=300] SALEM  [x=380] TN  [x=460] X",
+                 "[x=40] SIVAKUMAR ARUMUGAM AND SONS TRADERS  [x=300] SALEM  [x=380] TN  [x=460] X",
+                 "[x=40] SIVAKUMAR  [x=120] a@b.in  [x=300] SALEM  [x=380] TN  [x=460] X"):
+        hidden = hide_private(f"{line}\n{ENTRY}")
+        assert "SIVAKUMAR" not in hidden and "SALEM" not in hidden, line
+
+
 def test_a_summary_with_dates_and_amounts_above_the_table_does_not_hide_the_headings():
     # laid out like a real DBS statement: its summary lines look like entries (a date and an amount)
     page = """[x=37] Account Number :  [x=151] 8811220000123456 - INR  [x=300] Account Name :  [x=404] MURUGAN TEXTILES

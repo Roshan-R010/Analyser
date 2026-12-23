@@ -65,6 +65,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 from analyser import service
 from analyser.accounts import (DEFAULT_PLAN, PERSON, PERSON_PRICE_INR, PLANS, RENEW_WINDOW_DAYS, TEAM_INCLUDED,
                                Accounts, Plan, buyable, is_upgrade, plan_of, price_paise)
+from analyser.excel import is_excel
 from analyser.frontends.razorpay import Razorpay, RazorpayError
 from analyser.unlock import save_unlocked
 
@@ -100,7 +101,7 @@ AFTER_STATEMENT = InlineKeyboardMarkup([[InlineKeyboardButton(MENU_REPORT, callb
 
 HELP = (
     "Welcome to StatementSense!\n"
-    f"Send up to {MAX_FILES} PDFs for one borrower, then tap {MENU_REPORT}.\n\n"
+    f"Send up to {MAX_FILES} statements (PDF or Excel) for one borrower, then tap {MENU_REPORT}.\n\n"
     "/report - Make a lending report\n"
     "/clear - Clear the current session\n"
     "/plan - Check usage and expiry\n"
@@ -115,24 +116,24 @@ HELP = (
 
 PRIVACY = """StatementSense · Privacy policy
 
-Before you send a PDF
+Before you send a statement
 Use a private chat. Only share statements you have authority to share. If you act for a borrower, explain this policy to them first and obtain the permissions needed for these uses.
 
 Your report
-We read your PDF, including names, account details, balances, transactions and information about other people, to check entries and return a lending report. Review it against the original before relying on it.
+We read your PDF or Excel file, including names, account details, balances, transactions and information about other people, to check entries and return a lending report. Review it against the original before relying on it.
 
 Telegram and passwords
 Uploads and replies are encrypted in transit. Telegram bot chats are stored in the cloud and are not end-to-end encrypted. Statements and reports may stay in chat history and on devices.
 
-Only send the PDF password when asked. Never send banking credentials, PINs or OTPs. We keep the password in session memory and may try it on other files in that session. We try to delete the password message. Check your chat in case deletion fails.
+Only send the file password when asked. Never send banking credentials, PINs or OTPs. We keep the password in session memory and may try it on other files in that session. We try to delete the password message. Check your chat in case deletion fails.
 
 AI assistance
-For unfamiliar layouts, we may send masked text from page one and sometimes the start of page two to Anthropic's Claude to identify columns and labels. We do not send Claude the PDF or password. Dates and bank details can remain and masking may miss information.
+For unfamiliar layouts, we may send masked text from page one and sometimes the start of page two, or the top rows of an Excel sheet, to Anthropic's Claude to identify columns and labels. We do not send Claude the file or password. Dates and bank details can remain and masking may miss information.
 
 Statement review
 Statements that cannot be processed accurately or require support for unfamiliar formats may be securely accessed for troubleshooting, improving statement recognition and correcting processing errors. Working copies are targeted for deletion within 48 hours of submission. Customer financial information is never sold.
 
-For manual review, the bot may automatically send the full unlocked PDF, filename, your Telegram ID and diagnostic details to the StatementSense operator in a separate Telegram chat. This can happen even if you receive a report, including for new formats read with Claude. The operator may download the file. The PDF password is excluded.
+For manual review, the bot may automatically send the full unlocked PDF or Excel file, filename, your Telegram ID and diagnostic details to the StatementSense operator in a separate Telegram chat. This can happen even if you receive a report, including for new formats read with Claude. The operator may download the file. The file password is excluded.
 
 Deletion
 Chat deletion is attempted about 47 hours after forwarding. Computer cleanup is manual. Delays or errors can extend these times.
@@ -498,7 +499,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     elif query.data == "report":
         await report.__wrapped__(update, context)  # this handler already holds the person's turn
     elif query.data == "more":
-        await update.effective_message.reply_text("Send the next statement PDF.")
+        await update.effective_message.reply_text("Send the next statement.")
     elif query.data.startswith("team:"):
         from analyser.frontends.team_bot import on_team_button
         await on_team_button(update, context, query.data)
@@ -614,7 +615,7 @@ async def _settle(app, link) -> int | None:
 
 def paid_text(until: int, plan: Plan) -> str:
     return (f"✓ Payment received. {plan.name} plan active until {date_text(until)}.\n"
-            "Send your statement PDFs to start.")
+            "Send your statements to start.")
 
 
 def invite_text(bot, accounts: Accounts | None, buyer_id: int) -> str:
@@ -757,7 +758,7 @@ async def grant(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     log.info("owner %s granted %s days to %s%s", user_id, days, who, " (paid)" if paid else "")
     text = (paid_text(until, plans[plan_id]) if paid else
             f"✓ You've been given {days} days of StatementSense, until {date_text(until)}.\n"
-            "Send your statement PDFs to start.")
+            "Send your statements to start.")
     await _push(context.bot, who, text, MENU)
     if paid and (invite := invite_text(context.bot, accounts, who)):
         await _push(context.bot, who, invite)
@@ -869,7 +870,7 @@ async def report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"Your statements were deleted after {SESSION_IDLE // 3600} hour unused, for privacy.\nSend them again.")
         return
     if not s.files:
-        await update.effective_message.reply_text("Send at least one statement PDF first.")
+        await update.effective_message.reply_text("Send at least one statement first.")
         return
     user_id = update.effective_user.id
     accounts: Accounts | None = context.application.bot_data.get("accounts")
@@ -960,10 +961,10 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
     pos = f" ({number} of {s.count})" if s.count > 1 and number.isdigit() else ""
     if outcome.status == service.NEEDS_PASSWORD:
         s.waiting, s.tries = path, 0
-        await update.effective_message.reply_text(f"🔒 {name}{pos} is locked.\nSend only its PDF password. I'll try to delete your message.")
+        await update.effective_message.reply_text(f"🔒 {name}{pos} is locked.\nSend only its password. I'll try to delete your message.")
     elif outcome.status == service.WRONG_PASSWORD and remembered:
         s.password, s.waiting, s.tries = None, path, 0  # its own password, and all three tries for it
-        await update.effective_message.reply_text(f"🔒 {name}{pos} has a different password.\nSend only its PDF password. I'll try to delete your message.")
+        await update.effective_message.reply_text(f"🔒 {name}{pos} has a different password.\nSend only its password. I'll try to delete your message.")
     elif outcome.status == service.WRONG_PASSWORD:
         s.tries += 1
         if s.tries >= MAX_PASSWORD_TRIES:
@@ -1005,10 +1006,10 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
     if not admin or admin == user_id or not (new_layout or outcome.status in wanted):
         return False
     with path.open("rb") as fh:
-        if fh.read(5) != b"%PDF-":  # not a PDF at all: nothing to add support for
+        if fh.read(5) != b"%PDF-" and not is_excel(path):  # not a statement at all: nothing to add support for
             return False
     s = session_of(context)
-    copy = path.with_name(f"{path.stem}_open.pdf") if password else None
+    copy = path.with_name(f"{path.stem}_open{path.suffix}") if password else None
     try:
         if copy:
             await asyncio.to_thread(save_unlocked, path, password, copy)
@@ -1129,7 +1130,7 @@ async def sendreport(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         return
     folder = Path(tempfile.mkdtemp(prefix="sendreport_"))
     try:
-        path = folder / "statement.pdf"
+        path = folder / f"statement{file_kind(doc) or '.pdf'}"  # some banks' ".xls" is told by its name
         await (await doc.get_file()).download_to_drive(path)
         reader = context.application.bot_data.get("layout_reader")
         async with BUSY:
@@ -1169,6 +1170,20 @@ async def _send_report_to(bot, chat_id: int, result: service.ReportResult, capti
     return False
 
 
+EXCEL_TYPES = {"application/vnd.ms-excel": ".xls",
+               "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx"}
+
+
+def file_kind(doc) -> str:
+    """".pdf", ".xlsx" or ".xls" for a file we take, by its name, else its type; "" for any other."""
+    suffix = Path(doc.file_name or "").suffix.lower()
+    if suffix in (".pdf", ".xlsx", ".xls"):
+        return suffix
+    if suffix == ".csv":  # Windows gives a CSV Excel's type
+        return ""
+    return ".pdf" if doc.mime_type == "application/pdf" else EXCEL_TYPES.get(doc.mime_type or "", "")
+
+
 @in_turn
 async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await allowed(update, context):
@@ -1177,8 +1192,11 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     s = session_of(context)
     announced = id(doc) in context.user_data.get("announced", set())
     context.user_data.get("announced", set()).discard(id(doc))
-    if (doc.mime_type or "") != "application/pdf" and not (doc.file_name or "").lower().endswith(".pdf"):
-        await update.message.reply_text("Send the statement as a PDF file.")
+    suffix = file_kind(doc)
+    if not suffix:
+        csv = (doc.file_name or "").lower().endswith(".csv")
+        await update.message.reply_text("CSV files aren't supported yet. Send the PDF, or the Excel file (.xlsx, .xls)."
+                                        if csv else "Send the statement as a PDF or Excel file (.xlsx, .xls).")
         return
     if doc.file_size and doc.file_size > MAX_FILE_MB * 1024 * 1024:
         await update.message.reply_text(f"That file is over {MAX_FILE_MB} MB, too big for a Telegram bot.")
@@ -1189,8 +1207,8 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     await update.effective_chat.send_action(ChatAction.TYPING)
     context.user_data.pop("expired", None)
     s.count += 1
-    path = s.folder / f"{s.count}.pdf"  # never the client's file name: it could reach a log in a traceback
-    s.names[path.name] = Path(doc.file_name or "statement.pdf").name
+    path = s.folder / f"{s.count}{suffix}"  # never the client's file name: it could reach a log in a traceback
+    s.names[path.name] = Path(doc.file_name or f"statement{suffix}").name
     if s.waiting:  # read it once the password for the one before it has come
         await (await doc.get_file()).download_to_drive(path)
         s.queue.append(path)

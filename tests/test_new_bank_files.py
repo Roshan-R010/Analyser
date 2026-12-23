@@ -51,6 +51,18 @@ def files(tmp_path_factory) -> dict[str, Path]:
     }
 
 
+def test_a_pdf_with_columns_of_any_name_reaches_claude(tmp_path):
+    pytest.importorskip("playwright")
+    head = ["Day", "Story", "Taken", "Given", "Left"]
+    pdf = make_pdf(tmp_path / "any.pdf", statement_html(head, "Odd Bank", "SIVAKUMAR ARUMUGAM"))
+    fields = ("date", "description", "debit", "credit", "balance")
+    claude = FakeClaude(answer(columns=[{"heading": h, "field": f} for h, f in zip(head, fields)]))
+    out = service.read_file(pdf, layout_reader=LayoutReader(claude))
+    sent = claude.requests[0]["messages"][0]["content"]
+    assert all(h in sent for h in head) and "SIVAKUMAR" not in sent and "RAMESH" not in sent
+    assert out.status == service.OK and len(out.loaded.statement.transactions) == 5
+
+
 ODD_ANSWER = answer(bank_name="Odd Co-op Bank", period_from="01/02/2026", period_to="28/02/2026")
 
 

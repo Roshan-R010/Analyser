@@ -223,7 +223,7 @@ def summary_json(r: Report) -> dict:
         "all_checks_ok": r.all_checks_ok,
         "suspicious": [{"statement": s.statement_no, "level": s.level, "entries_not_adding_up": s.breaks,
                         "entries_checked": s.rows, "problems": s.problems,
-                        "places": [{"page": f.page_no, "date": num(f.date), "entry": f.description,
+                        "places": [{s.place: f.page_no, "date": num(f.date), "entry": f.description,
                                     "balance_before": num(f.previous), "should_be": num(f.expected),
                                     "printed": num(f.printed), "hint": f.hint} for f in s.findings]}
                        for s in r.suspicious],

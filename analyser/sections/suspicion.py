@@ -73,6 +73,7 @@ class SuspiciousStatement:
     problems: list[str] = field(default_factory=list)  # printed totals / opening / closing that disagree
     what_might_be_wrong: list[str] = field(default_factory=list)
     pages: str = ""  # every page to check by hand, e.g. "3, 9-11"
+    place: str = "page"  # what those numbers count: a PDF's pages or a sheet's rows
     off_by: Decimal = Decimal(0)  # the broken rows' differences, added up
 
     @property
@@ -80,12 +81,12 @@ class SuspiciousStatement:
         return max(0, self.breaks - len(self.findings))
 
 
-def _hint(idx: int, t, prev_t, finding: Finding) -> str:
+def _hint(idx: int, t, prev_t, finding: Finding, place: str = "page") -> str:
     if finding.printed is None:
         return "No balance is printed on this row."
     if idx == 0:
         return "The first entry does not follow from the opening balance."
-    if prev_t is not None and prev_t.page_no != t.page_no:
+    if place == "page" and prev_t is not None and prev_t.page_no != t.page_no:
         return f"First entry on page {t.page_no}: it does not follow the last entry of page {prev_t.page_no}."
     if finding.previous is not None and finding.printed == finding.previous + t.debit - t.credit and t.debit != t.credit:
         return "Looks like the debit and credit were swapped on this row."
@@ -109,7 +110,7 @@ def build_suspicion(loaded: list) -> list[SuspiciousStatement]:
             previous = b.expected - t.credit + t.debit
             f = Finding(page_no=t.page_no, date=t.date, description=t.description[:90], previous=previous,
                         debit=t.debit, credit=t.credit, expected=b.expected, printed=b.printed, hint="")
-            f.hint = _hint(b.index, t, prev_t, f)
+            f.hint = _hint(b.index, t, prev_t, f, st.place)
             findings.append(f)
 
         notes = []
@@ -134,7 +135,7 @@ def build_suspicion(loaded: list) -> list[SuspiciousStatement]:
             statement_no=st.statement_no, bank=st.bank, file_name=ls.file_name, rows=check.rows_checked,
             breaks=len(check.breaks), level="high" if high else "watch", findings=findings,
             problems=list(check.problems), what_might_be_wrong=notes,
-            pages=page_list(check_pages(ls)), off_by=gap_amount(check)))
+            pages=page_list(check_pages(ls)), place=st.place, off_by=gap_amount(check)))
     return out
 
 
@@ -144,7 +145,7 @@ def suspicion_flag(s: SuspiciousStatement) -> str:
     off = f", ₹{inr(s.off_by)} off in all" if s.off_by else ""
     what = (f"{s.breaks} of {s.rows} entries do not follow from the balance before them{off}" if s.breaks
             else "the bank's printed totals do not match the entries")
-    where = f"; first at page {s.findings[0].page_no}, {s.findings[0].date:%d %b %Y}" if s.findings else ""
+    where = f"; first at {s.place} {s.findings[0].page_no}, {s.findings[0].date:%d %b %Y}" if s.findings else ""
     return f"SUSPICIOUS: statement {s.statement_no} does not add up: {what}{where}"
 
 
@@ -152,10 +153,10 @@ def check_by_hand_flag(ls) -> str:
     """The one flags-list line for a statement our reader could not match in full: where to look, no verdict."""
     st, breaks = ls.statement, ls.check.breaks
     first = st.transactions[breaks[0].index] if breaks else None
-    at = f"; first at page {first.page_no}, {first.date:%d %b %Y}" if first else ""
+    at = f"; first at {st.place} {first.page_no}, {first.date:%d %b %Y}" if first else ""
     pages = page_list(check_pages(ls))
     return (f"Statement {st.statement_no}: {len(breaks)} of {ls.check.rows_checked} entries could not be matched "
-            f"to the balance before them{_off(ls.check)}{at}. Check {'page' if ',' not in pages and '-' not in pages else 'pages'} "
+            f"to the balance before them{_off(ls.check)}{at}. Check {st.place if ',' not in pages and '-' not in pages else st.place + 's'} "
             f"{pages} against the original.")
 
 

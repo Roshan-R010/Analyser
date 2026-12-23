@@ -106,7 +106,7 @@ def returns_page(rs) -> dict:
 
 def suspicion_page(report) -> dict:
     """Where each suspicious statement stops adding up, in the block style of the other pages."""
-    columns = cols(("Page", "", 6), ("Date", "", 10), ("Entry", "", 29), ("Balance before (₹)", "n", 12),
+    columns = cols((" / ".join(sorted({s.place.title() for s in report.suspicious})) or "Page", "", 6), ("Date", "", 10), ("Entry", "", 29), ("Balance before (₹)", "n", 12),
                    ("Entry (₹)", "n", 11), ("Should be (₹)", "n", 11), ("Printed (₹)", "n", 11),
                    ("Gap (₹)", "n", 10))
     blocks = []

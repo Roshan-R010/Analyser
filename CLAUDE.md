@@ -54,6 +54,13 @@ statement or password that isn't here. More skips mean private files are missing
 3. A statement is used only when every balance adds up (`verify.py`). A file whose balances don't add up
    is refused, never shown wrong.
 
+Excel files (.xlsx, .xls; told by their content) skip all that: `excel.py` names the columns from the heading
+row and hands each row to the PDF reader's row builder. If the balances only follow with debit and credit
+exchanged on every row, the headings were reversed (Axis's CSV does this) and the report says so. Claude names
+the headings only when ours read nothing. `page_no` is then the sheet's row (`Statement.place`). An ".xls"
+that is really a web page, XML or tabbed text is read too. An unknown bank with a few rows off gets a report with
+"check row X" (never SUSPICIOUS), not a refusal. A name we are not sure of is left blank. `.csv`: not yet.
+
 When 2a/2b works, the owner gets the PDF and a suggested profile. Profiles are never saved automatically:
 the owner adds them to `readers/profiles/` by hand.
 

@@ -2,6 +2,9 @@ pdfplumber==0.11.11
 PyYAML==6.0.4
 RapidFuzz==3.14.6
 Jinja2==3.1.6
+python-calamine==0.11.0
+msoffcrypto-tool==6.1.2
+openpyxl==3.1.5
 playwright==1.49.1
 pytest==9.2.0
 python-telegram-bot==22.8

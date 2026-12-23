@@ -22,12 +22,12 @@ def _eq(name: str, a: Decimal, b: Decimal, what_a: str, what_b: str) -> Check:
     return Check(name, a == b, "" if a == b else f"{what_a} {a} vs {what_b} {b}")
 
 
-def _failed_detail(v) -> str:
+def _failed_detail(v, place: str = "page") -> str:
     """Why a statement failed: the entries that break (first one with its page) and any printed totals that differ."""
     parts = []
     if v.breaks:
         first = v.breaks[0]
-        parts.append(f"{len(v.breaks)} entries do not add up, first on page {first.page_no} ({first.date})")
+        parts.append(f"{len(v.breaks)} entries do not add up, first on {place} {first.page_no} ({first.date})")
     parts += v.problems
     return "; ".join(parts)
 
@@ -53,7 +53,7 @@ def build_checks(report) -> list[Check]:
 
     for s in report.statements:
         st, v = s.statement, s.check
-        detail = f"{v.rows_checked} rows" if v.ok else _failed_detail(v)
+        detail = f"{v.rows_checked} rows" if v.ok else _failed_detail(v, st.place)
         matched = printed_checks(st)
         if "opening" in matched and st.printed_opening != st.opening_balance:
             # TMB prints the balance after the first few entries as its opening: say what was matched

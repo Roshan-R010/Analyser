@@ -77,7 +77,7 @@ class Report:
                 c = ls.check
                 pages = check_pages(ls) or sorted({b.page_no for b in c.breaks})
                 out.append({"statement_no": ls.statement.statement_no, "breaks": len(c.breaks), "rows": c.rows_checked,
-                            "off_by": gap_amount(c), "pages": page_list(pages), "many_pages": len(pages) > 1})
+                            "off_by": gap_amount(c), "pages": page_list(pages), "many_pages": len(pages) > 1, "place": ls.statement.place})
         return out
 
     @property

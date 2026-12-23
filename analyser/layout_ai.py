@@ -8,8 +8,8 @@ short), never the PDF, and only when our own reading has failed.
 
 What is sent is hidden first (hide_private): every digit outside a date becomes 9 (amounts, balances,
 account, cheque and reference numbers), every entry's words become x, and above the entries every word
-but a statement's labels, the bank's own line and the column headings becomes x too: names and addresses,
-with or without a label. Dates and an IFSC code's four bank letters stay. If a real digit were still
+but a statement's labels, the bank's own line and the column headings (the line right above the first entry,
+whatever its words) becomes x too: names and addresses, with or without a label. Dates and an IFSC code's four bank letters stay. If a real digit were still
 there, nothing is sent at all. Claude is never asked for the account number.
 
     LayoutReader(client).read(page_text) -> LayoutHint | None   (None: no usable answer; never raises)
@@ -238,16 +238,40 @@ def _hide_top(part: str) -> str:
     return "".join(out) + _hide_top_words(part[last:])
 
 
+MIN_HEADINGS = 4  # a statement's table has at least a date, a description, an amount and a balance
+
+
+def _line_above_entries(lines: list[str], first: int) -> int | None:
+    """The one line directly above the first entry when it can only be the column names, whatever they are
+    ("Day | Story | Taken | Given | Left"): several short cells, no number, about as many as the entry has. A
+    line with a name label, a number or an e-mail in it is the customer's details, and stays hidden. An
+    opening balance line in between is passed over."""
+    for i in range(first - 1, -1, -1):
+        if MONEY.search(CELL.sub("", lines[i])):
+            continue
+        cells = [part.strip() for part in CELL.split(lines[i]) if part.strip() and not CELL.fullmatch(part)]
+        filled = len(CELL.findall(lines[first]))
+        plain = " ".join(cells)
+        if (len(cells) >= max(MIN_HEADINGS, filled - 1) and all(len(c.split()) <= 4 for c in cells)
+                and not re.search(r"[\d@]", plain) and not NAME_LABEL.search(plain)):
+            return i
+        return None
+    return None
+
+
 def hide_private(text: str) -> str | None:
     """The page as Claude may see it. Above the first entry only labels ("Account No", "Branch"), the bank's
     own line, the column headings, the IFSC code's bank letters and dates stay; a name or an address there
-    is hidden even without a label. From the first entry on, everything but dates and Dr/Cr is hidden.
+    is hidden even without a label. The line directly above the first entry stays when it looks like column
+    names we don't know (_line_above_entries). From the first entry on, everything but dates and Dr/Cr is hidden.
     None if a real digit is left outside a date: then the page is not sent."""
     lines = text.splitlines()
     # entries start after the heading row: a summary above it ("Opening Balance 4,512.00 01-May-2026") is no entry
     heading = next((i for i, ln in enumerate(lines) if _is_heading_row(ln)), -1)
     first = next((i for i, ln in enumerate(lines) if i > heading and _is_entry(ln)), len(lines))
     headings = {heading} if 0 <= heading < first else set()
+    if first < len(lines) and (above := _line_above_entries(lines, first)) is not None:
+        headings.add(above)
     out = []
     for i, line in enumerate(lines):
         parts = CELL.split(line)  # the [x=N] positions stay as they are

@@ -1,6 +1,6 @@
 # StatementSense
 
-Bank statement PDFs in, lending report out. The plan lives in `../plan.md`.
+Bank statements (PDF, or Excel .xlsx/.xls) in, lending report out. The plan lives in `../plan.md`.
 
 ## Setup
 

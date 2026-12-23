@@ -90,3 +90,11 @@ class Statement:
     # Pages with entries printed in an unusual way that step 2c (repair.py) put back together: they add up,
     # and the report asks for them to be checked against the PDF
     repaired_pages: list[int] = field(default_factory=list)
+    source: str = "pdf"  # or "excel": then every page_no is the sheet's row number (see excel.py)
+    # The file's debit and credit headings are the wrong way round: read by the balance instead
+    columns_swapped: bool = False
+
+    @property
+    def place(self) -> str:
+        """What a page_no counts, for messages: "page" of the PDF or "row" of the sheet."""
+        return "row" if self.source == "excel" else "page"
