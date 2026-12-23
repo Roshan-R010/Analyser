@@ -225,6 +225,11 @@ def _words(name: str) -> set[str]:
     return set(re.sub(r"[^A-Z0-9 ]", " ", COMPANY_SUFFIX.sub(" ", name.upper())).split())
 
 
+def same_name(a: str, b: str) -> bool:
+    """One name printed two ways ("KAVITHA R" / "R KAVITHA", "M/S. X" / "X"); any other word makes it another name."""
+    return name_key(a) == name_key(b) or _words(a) == _words(b)
+
+
 def _is_self(name: str, holders: list[str]) -> bool:
     """Is this name the account holder (the borrower's own account)?
 

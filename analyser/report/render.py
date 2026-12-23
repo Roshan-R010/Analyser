@@ -191,7 +191,7 @@ _CHROME = ('width:100%;font-size:7px;color:#7a7974;padding:0 11mm;display:flex;'
 HEADER = (_FONT + f'<div style="{_CHROME};letter-spacing:.06em;text-transform:uppercase;font-weight:600">'
           '<span style="color:#0b0b0b">{who}</span><span>Bank statement analysis</span></div>')
 FOOTER = (_FONT + f'<div style="{_CHROME}">'
-          '<span>{who} · Statement analysis · computer-generated</span>'
+          '<span>{who}Statement analysis · computer-generated</span>'
           '<span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>')
 
 
@@ -208,7 +208,7 @@ def print_pdf(html: str, out: Path, borrower: str = "") -> Path:
         page.pdf(path=str(out), format="A4", print_background=True,
                  margin={"top": "14mm", "bottom": "13mm", "left": "11mm", "right": "11mm"},
                  display_header_footer=True, header_template=HEADER.replace('{who}', who),
-                 footer_template=FOOTER.replace('{who}', who))
+                 footer_template=FOOTER.replace('{who}', f"{who} · " if who else ""))
         browser.close()
     return out
 

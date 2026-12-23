@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Statement Analysis – {{ r.borrower }}</title>
+<title>Statement Analysis{% if r.borrower %} – {{ r.borrower }}{% endif %}</title>
 <style>{{ css|safe }}</style>
 </head>
 <body>
@@ -27,7 +27,7 @@
 {# ============================================================ SUMMARY (first page, same look as the pages after it) #}
 <section class="summary">
 <div class="pagehead">
-  <div><div class="eyebrow">Bank statement analysis</div><h1>{{ r.borrower }}</h1><div class="muted">{{ accounts_line }}</div></div>
+  <div><div class="eyebrow">Bank statement analysis</div><h1>{{ r.borrower or 'Statement report' }}</h1><div class="muted">{{ accounts_line }}</div></div>
   <div class="period">{{ short_period }}<div class="muted gen">Generated {{ generated }}</div></div>
 </div>
 

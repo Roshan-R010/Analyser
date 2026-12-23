@@ -264,7 +264,7 @@ def make_report(loaded: list[LoadedStatement], out_pdf: str | Path) -> ReportRes
     first = min(s.statement.period_from for s in report.statements if s.statement.period_from)
     last = max(s.statement.period_to for s in report.statements if s.statement.period_to)
     lines = [
-        f"{report.borrower}",
+        report.borrower or "Statement report",
         f"{first:%d %b %Y} to {last:%d %b %Y} · {len(report.statements)} statement(s)",
         f"Money in ₹{inr(cf.total.credit)} · out ₹{inr(cf.total.debit)} · average balance ₹{inr(cf.total.avg_balance)}",
     ]

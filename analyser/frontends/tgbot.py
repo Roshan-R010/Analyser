@@ -2,7 +2,7 @@
 
 Chat flow
     /start            what to do, and the menu under the chat (Make report, Start over, My plan, Help)
-    send PDF(s)       one or more statements of ONE borrower, one by one or all at once. Locked files are
+    send PDF(s)       one or more statements of ONE borrower, all at once, or later with "Add another". Locked files are
                       queued and their passwords asked one at a time; the last password that worked is tried first
     /report           makes the report from the statements sent so far
     /clear            forget everything sent so far
@@ -73,6 +73,7 @@ log = logging.getLogger("tgbot")
 
 MAX_FILE_MB = 20  # Telegram lets bots download up to 20 MB
 MAX_FILES = 6  # statements per borrower in one report
+SENT_TOGETHER = 60  # seconds between two files that still count as sent at once
 MAX_PASSWORD_TRIES = 3
 SEND_TIMEOUT = 180  # seconds to upload a report: a 2-3 MB PDF over a slow line needs far more than the default 5-20
 SEND_TRIES = 2
@@ -101,7 +102,7 @@ AFTER_STATEMENT = InlineKeyboardMarkup([[InlineKeyboardButton(MENU_REPORT, callb
 
 HELP = (
     "Welcome to StatementSense!\n"
-    f"Send up to {MAX_FILES} statements (PDF or Excel) for one borrower, then tap {MENU_REPORT}.\n\n"
+    f"Send up to {MAX_FILES} statements (PDF or Excel) for one borrower together, then tap {MENU_REPORT}.\n\n"
     "/report - Make a lending report\n"
     "/clear - Clear the current session\n"
     "/plan - Check usage and expiry\n"
@@ -194,6 +195,9 @@ class Session:
     names: dict[str, str] = field(default_factory=dict)  # "2.pdf" -> the name it was sent with (memory only)
     count: int = 0
     touched: int = 0
+    last_sent: float | None = None  # when the newest file was sent (Telegram's time, not when we got to it)
+    album: str | None = None  # Telegram's id for files picked and sent together
+    adding: bool = False  # "Add another" was tapped: the next file joins, however late it comes
 
     def shown(self, stored: str) -> str:
         return self.names.get(stored, stored)
@@ -208,6 +212,24 @@ def session_of(context: ContextTypes.DEFAULT_TYPE) -> Session:
         s = context.user_data["session"] = Session(folder=Path(tempfile.mkdtemp(prefix="stmt_")))
     s.touched = now()
     return s
+
+
+def session_for_file(context: ContextTypes.DEFAULT_TYPE, message) -> tuple[Session, bool]:
+    """The session this file belongs to, and whether older statements were dropped for it. Files sent at once
+    make one report; one sent later, by itself, starts a new report, so a statement left waiting never lends
+    its name or money to the next person's."""
+    s = session_of(context)
+    sent = message.date.timestamp() if isinstance(message.date, datetime) else None
+    album = message.media_group_id if isinstance(message.media_group_id, str) else None
+    together = (s.last_sent is None or sent is None or s.adding or (album is not None and album == s.album)
+                or abs(sent - s.last_sent) <= SENT_TOGETHER)
+    dropped = False
+    if not together:
+        dropped = bool(s.files or s.waiting or s.queue)
+        end_session(context)
+        s = session_of(context)
+    s.last_sent, s.album, s.adding = sent, album, False
+    return s, dropped
 
 
 def sweep(app) -> None:
@@ -499,6 +521,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     elif query.data == "report":
         await report.__wrapped__(update, context)  # this handler already holds the person's turn
     elif query.data == "more":
+        session_of(context).adding = True
         await update.effective_message.reply_text("Send the next statement.")
     elif query.data.startswith("team:"):
         from analyser.frontends.team_bot import on_team_button
@@ -1202,7 +1225,6 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not await allowed(update, context):
         return
     doc = update.message.document
-    s = session_of(context)
     announced = id(doc) in context.user_data.get("announced", set())
     context.user_data.get("announced", set()).discard(id(doc))
     suffix = file_kind(doc)
@@ -1214,6 +1236,10 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if doc.file_size and doc.file_size > MAX_FILE_MB * 1024 * 1024:
         await update.message.reply_text(f"That file is over {MAX_FILE_MB} MB, too big for a Telegram bot.")
         return
+    s, dropped = session_for_file(context, update.message)
+    if dropped:
+        await update.message.reply_text("Started a new report. The statement you sent earlier was removed.\n"
+                                        "To put several in one report, send them together or tap ➕ Add another.")
     if len(s.files) + len(s.queue) + (1 if s.waiting else 0) >= MAX_FILES:
         await update.message.reply_text(f"That's {MAX_FILES} statements already.\nTap {MENU_REPORT}.")
         return

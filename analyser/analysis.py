@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 from analyser.combine import Account, combine
 from analyser.enrich import enrich
-from analyser.enrich.parties import PartyIndex
+from analyser.enrich.parties import PartyIndex, same_name
 from analyser.model import Statement, Transaction
 from analyser.sections.cashflow import (
     CashflowSection,
@@ -64,8 +64,12 @@ class Report:
 
     @property
     def borrower(self) -> str:
-        names = [a.holder for a in self.accounts if a.holder]
-        return names[0] if names else "Borrower"
+        """The holders' names as the statements print them, each once; "" when none prints one."""
+        names: list[str] = []
+        for a in self.accounts:
+            if a.holder and not any(same_name(a.holder, n) for n in names):
+                names.append(a.holder)
+        return ", ".join(names)
 
     @property
     def to_check(self) -> list[dict]:
