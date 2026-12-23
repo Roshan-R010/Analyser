@@ -52,6 +52,7 @@ import tempfile
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
+from html import escape
 from logging.handlers import RotatingFileHandler
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -67,6 +68,7 @@ from analyser.accounts import (DEFAULT_PLAN, PERSON, PERSON_PRICE_INR, PLANS, RE
                                Accounts, Plan, buyable, is_upgrade, plan_of, price_paise)
 from analyser.excel import is_excel
 from analyser.frontends.razorpay import Razorpay, RazorpayError
+from analyser.report.message import fit
 from analyser.unlock import save_unlocked
 
 log = logging.getLogger("tgbot")
@@ -939,7 +941,7 @@ async def _send_report(update: Update, result: service.ReportResult) -> bool:
         try:
             with result.pdf.open("rb") as fh:
                 await update.effective_message.reply_document(
-                    fh, filename="Statement analysis.pdf", caption=result.summary[:1000],
+                    fh, filename="Statement analysis.pdf", caption=result.summary, parse_mode="HTML",
                     read_timeout=SEND_TIMEOUT, write_timeout=SEND_TIMEOUT, connect_timeout=30, pool_timeout=30)
             log.info("report sent to %s", update.effective_user.id)
             return True
@@ -1176,8 +1178,8 @@ async def sendreport(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
                             f"Nothing was sent to {who}.")
                 return
             result = await asyncio.to_thread(service.make_report, [outcome.loaded], folder / "report.pdf")
-        caption = (f"✓ Here's the report for {getattr(doc, 'file_name', '') or 'your statement'}.\n"
-                   f"{result.summary}")[:1000]
+        caption = fit(f"✓ Here's the report for {escape(getattr(doc, 'file_name', '') or 'your statement')}.\n\n"
+                      f"{result.summary}")
         if await _send_report_to(context.bot, who, result, caption):
             log.info("owner %s sent the report of a fixed statement to %s", user_id, who)
             await reply(f"✓ Sent the report to {who}.\n{outcome.message[:300]}")
@@ -1196,7 +1198,7 @@ async def _send_report_to(bot, chat_id: int, result: service.ReportResult, capti
         try:
             with result.pdf.open("rb") as fh:
                 await bot.send_document(chat_id=chat_id, document=fh, filename="Statement analysis.pdf",
-                                        caption=caption, read_timeout=SEND_TIMEOUT, write_timeout=SEND_TIMEOUT,
+                                        caption=caption, parse_mode="HTML", read_timeout=SEND_TIMEOUT, write_timeout=SEND_TIMEOUT,
                                         connect_timeout=30, pool_timeout=30)
             return True
         except Forbidden:

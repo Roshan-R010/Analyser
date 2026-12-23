@@ -124,7 +124,7 @@ def test_a_suspicious_statement_gets_a_report_with_the_notice_on_the_first_page(
     html = render_html(analyse([ls]))
     assert "Suspicious statement" in html and "Where it does not add up" in html and "SUSPICIOUS: statement 1" in html
     box = html.split('<div class="verdict bad">')[1].split("</div>\n</div>")[0]
-    assert "1 of 3 entries do not add up" in box and "₹100 off in all" in box, "the box itself says what and how much"
+    assert "They had ₹1,500 and paid ₹200." in box and "₹100 is extra." in box, "the box itself says what and how much"
 
 
 def test_every_page_to_check_by_hand_is_listed_including_skipped_rows():

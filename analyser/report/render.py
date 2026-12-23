@@ -19,6 +19,7 @@ from analyser.report.blocks import cashflow_page, returns_page, suspicion_page
 from analyser.fmt import inr, inr2
 from analyser.sections.loans import loan_blocks
 from analyser.sections.returns import FUNDS
+from analyser.sections.suspicion import FRESH_COPY, MARKED
 
 TEMPLATES = Path(__file__).parent / "templates"
 FONTS = TEMPLATES / "fonts"
@@ -176,6 +177,7 @@ def render_html(r: Report, generated: datetime | None = None) -> str:
         loan_emis=[ln.emi for ln in r.loans if ln.emi and ln.payments],
         loan_has_chit=any(ln.type == "Chit fund" and ln.payments for ln in r.loans),
         generated=f"{(generated or datetime.now()):%d %b %Y, %I:%M %p}",
+        marked=MARKED, fresh_copy=FRESH_COPY,
         bank_name=lambda b: names.get(b, b.upper()), mask=_mask, amounts=_amounts, dates=_dates, months=_months,
         funds_count=sum(1 for b in r.returns.bounces if b.kind == FUNDS),
         chart_bars=charts.bars_in_out(labels, [m.credit for m in cf.months], [m.debit for m in cf.months]),

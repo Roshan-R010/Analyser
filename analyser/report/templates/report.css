@@ -144,6 +144,7 @@ table.loantable tbody.lender.long { break-inside: auto; }
 .verdict .vtitle { font-size: 11.5px; font-weight: 700; min-width: 108px; text-transform: uppercase; letter-spacing: .04em; }
 .verdict .vtext p { margin: 0 0 4px; } .verdict .vtext ul { margin: 2px 0 4px; padding-left: 15px; }
 .verdict .vtext li { margin: 1px 0; }
+.verdict .place { margin: 0 0 9px; line-height: 1.5; } .verdict .place:last-child { margin-bottom: 0; } .verdict .whose { font-weight: 700; }
 .verdict.ok { background: var(--good-bg); border-color: #b9dcb9; border-left-color: var(--good); }
 .verdict.ok .vtitle { color: var(--good); }
 .verdict.bad { background: var(--critical-bg); border-color: #efc2c2; border-left-color: var(--critical); }

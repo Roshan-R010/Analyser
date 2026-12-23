@@ -13,9 +13,12 @@ from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 
-from analyser.fmt import inr
+from analyser.fmt import inr, inr2
 
 
+MARKED = "So this statement is marked as suspicious."
+FRESH_COPY = "Please get a fresh statement directly from the bank."
+MAX_PLACES = 3  # places told in words, in the message and on page 1 (the table on page 1 lists more)
 MAX_FINDINGS = 8  # places listed per statement; the count of the rest is still shown
 MANY_BREAKS = 3  # this many broken rows (or a printed-total mismatch) makes it "highly" suspicious
 
@@ -62,6 +65,48 @@ class Finding:
 
 
 @dataclass
+class Place:
+    """One place that does not add up, in plain words: the message and page 1 both print these."""
+    where: str
+    lines: list[str]
+    gap: str = ""
+
+
+def _rupees(x: Decimal) -> str:
+    return f"-₹{inr2(-x)}" if x < 0 else f"₹{inr2(x)}"
+
+
+def _place(f: Finding, place: str) -> Place:
+    where = f"{place.title()} {f.page_no} · {f.date:%d %b %Y}"
+    did = f"received {_rupees(f.credit)}" if f.credit else f"paid {_rupees(f.debit)}"
+    had = f"They had {_rupees(f.previous)} and {did}."
+    if f.printed is None:
+        return Place(where, [had, f"It should leave {_rupees(f.expected)}, but no balance is printed."])
+    return Place(where, [had, f"It should leave {_rupees(f.expected)}, but it says {_rupees(f.printed)}."],
+                 f"{_rupees(f.difference)} is {'missing' if f.printed < f.expected else 'extra'}.")
+
+
+def _totals(st, check) -> list[str]:
+    """What the statement's own printed figures say against its entries (verify() decides that they differ)."""
+    def differs(start: str) -> bool:
+        return any(p.startswith(start) for p in check.problems)
+    out = []
+    if differs("Total debit"):
+        out.append(f"The payments add up to {_rupees(sum((t.debit for t in st.transactions), Decimal(0)))}, "
+                   f"but the statement's total says {_rupees(st.printed_total_debit)}.")
+    if differs("Total credit"):
+        out.append(f"The money received adds up to {_rupees(sum((t.credit for t in st.transactions), Decimal(0)))}, "
+                   f"but the statement's total says {_rupees(st.printed_total_credit)}.")
+    if differs("Opening balance worked"):
+        out.append(f"The entries start from {_rupees(st.opening_balance)}, "
+                   f"but the statement's opening balance says {_rupees(st.printed_opening)}.")
+    if differs("Closing balance"):
+        out.append(f"The last entry leaves {_rupees(st.transactions[-1].balance)}, "
+                   f"but the statement's closing balance says {_rupees(st.printed_closing)}.")
+    return out or list(check.problems)
+
+
+@dataclass
 class SuspiciousStatement:
     statement_no: int
     bank: str
@@ -75,6 +120,14 @@ class SuspiciousStatement:
     pages: str = ""  # every page to check by hand, e.g. "3, 9-11"
     place: str = "page"  # what those numbers count: a PDF's pages or a sheet's rows
     off_by: Decimal = Decimal(0)  # the broken rows' differences, added up
+    places: list[Place] = field(default_factory=list)  # the first MAX_PLACES, in plain words
+    totals: list[str] = field(default_factory=list)  # printed totals that disagree, in plain words
+    account_end: str = ""  # last 4 digits, to tell two statements apart
+    pages_not_told: bool = False  # there are pages to check that `places` does not name
+
+    @property
+    def more_places(self) -> int:
+        return max(0, self.breaks - len(self.places))
 
     @property
     def more(self) -> int:
@@ -135,18 +188,20 @@ def build_suspicion(loaded: list) -> list[SuspiciousStatement]:
             statement_no=st.statement_no, bank=st.bank, file_name=ls.file_name, rows=check.rows_checked,
             breaks=len(check.breaks), level="high" if high else "watch", findings=findings,
             problems=list(check.problems), what_might_be_wrong=notes,
-            pages=page_list(check_pages(ls)), place=st.place, off_by=gap_amount(check)))
+            pages=page_list(check_pages(ls)), place=st.place, off_by=gap_amount(check),
+            places=[_place(f, st.place) for f in findings[:MAX_PLACES]],
+            totals=_totals(st, check) if check.problems else [], account_end=st.account_no[-4:],
+            pages_not_told=bool(set(check_pages(ls)) - {f.page_no for f in findings[:MAX_PLACES]})))
     return out
 
 
 
 def suspicion_flag(s: SuspiciousStatement) -> str:
     """The one line for the flags list."""
-    off = f", ₹{inr(s.off_by)} off in all" if s.off_by else ""
-    what = (f"{s.breaks} of {s.rows} entries do not follow from the balance before them{off}" if s.breaks
-            else "the bank's printed totals do not match the entries")
-    where = f"; first at {s.place} {s.findings[0].page_no}, {s.findings[0].date:%d %b %Y}" if s.findings else ""
-    return f"SUSPICIOUS: statement {s.statement_no} does not add up: {what}{where}"
+    if not s.breaks:
+        return f"SUSPICIOUS: statement {s.statement_no}: its printed totals do not match its entries"
+    return (f"SUSPICIOUS: statement {s.statement_no} does not add up on {s.place}"
+            f"{'s' if ',' in s.pages or '-' in s.pages else ''} {s.pages}")
 
 
 def check_by_hand_flag(ls) -> str:

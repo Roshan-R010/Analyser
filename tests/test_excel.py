@@ -274,7 +274,7 @@ def test_the_report_points_at_rows(tmp_path):
     rows = long_rows()
     rows[10][5] = "99999.00"
     html = html_of(book(tmp_path, AXIS_TOP + [HEAD] + rows))
-    assert "Rows to check by hand: 17" in html and "first at row 17" in html and "First entry on page" not in html
+    assert "Row 17 ·" in html and "does not add up on row 17" in html and "First entry on page" not in html
 
 
 def test_the_bot_takes_excel_and_explains_csv(tmp_path):

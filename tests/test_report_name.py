@@ -39,7 +39,7 @@ def test_no_name_says_statement_report():
 
 def test_no_name_in_the_printed_report_or_its_caption(tmp_path):
     result = service.make_report(named(""), tmp_path / "r.pdf")
-    assert result.summary.startswith("Statement report\n01 Jan 2026 to 31 Mar 2026")
+    assert result.summary.startswith("<b>Statement report</b>\nICICI Bank · 01 Jan 2026 to 31 Mar 2026")
     with pdfplumber.open(result.pdf) as pdf:
         text = pdf.pages[0].extract_text()
     assert "· Statement analysis" not in text and "Statement analysis · computer-generated" in text

@@ -36,13 +36,16 @@
   <div class="vtitle">Suspicious statement</div>
   <div class="vtext">
     {% for s in r.suspicious %}
-    <p><b>Statement {{ s.statement_no }}: the numbers do not add up.</b>
-      {% if s.breaks %}{{ s.breaks }} of {{ s.rows }} {{ "entry does" if s.rows == 1 else "entries do" }} not add up{% if s.off_by %}, ₹{{ s.off_by|inr2 }} off in all{% endif %}: each is listed below under "Where it does not add up".
-      {% else %}{% for p in s.problems %}{{ p }}. {% endfor %}{% endif %}</p>
-    {% if s.pages %}<p><b>{{ s.place|title }}s to check by hand: {{ s.pages }}</b></p>{% endif %}
-    <ul>{% for w in s.what_might_be_wrong %}<li>{{ w }}</li>{% endfor %}</ul>
+    {% if r.statements|length > 1 %}<p class="whose">{{ bank_name(s.bank) }} {{ s.account_end }}</p>{% endif %}
+    {% for p in s.places %}
+    <div class="place"><b>{{ p.where }}</b>{% for line in p.lines %}<br>{{ line }}{% endfor %}{% if p.gap %}<br><b>{{ p.gap }}</b>{% endif %}</div>
     {% endfor %}
-    <p class="muted">The figures in this report are read from the statement as printed. Treat them with care until the original is checked.</p>
+    {% if s.more_places %}<div class="place">+{{ s.more_places }} more {{ "place" if s.more_places == 1 else "places" }}, listed below.</div>{% endif %}
+    {% if s.pages_not_told %}<div class="place"><b>{{ s.place|title }}s to check by hand: {{ s.pages }}</b></div>{% endif %}
+    {% if s.places and s.totals %}<div class="place">The statement's printed totals also don't match its entries.</div>
+    {% else %}{% for t in s.totals %}<div class="place">{{ t }}</div>{% endfor %}{% endif %}
+    {% endfor %}
+    <div class="place">{{ marked }}<br>{{ fresh_copy }}</div>
   </div>
 </div>
 {% elif r.to_check %}
@@ -131,12 +134,14 @@ Every figure comes from the {{ "Excel file" if s.statement.source == "excel" els
 </div>
 {% else %}<p class="muted">Nothing to flag.</p>{% endif %}
 
+<div style="break-inside: avoid">
 <h2 class="sec">Checks</h2>
 <div class="checklist">
   {% for c in r.checks %}
   <div class="chk {{ 'ok' if c.ok else 'bad' }}"><span class="lvl">{{ 'Pass' if c.ok else 'Fail' }}</span>
     <span>{{ c.name }}{% if c.detail %} <span class="muted">· {{ c.detail }}</span>{% endif %}</span></div>
   {% endfor %}
+</div>
 </div>
 </section>
 

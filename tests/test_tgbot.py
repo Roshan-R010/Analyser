@@ -141,7 +141,9 @@ def test_statement_then_report_sends_pdf_and_deletes_everything():
     folder = c.user_data["session"].folder
     c.run(tgbot.report)
     assert c.documents and c.documents[0][0] == b"%PDF"
-    assert "Checks:" in c.documents[0][1]["caption"] and "SIRAJ MILK AGENCY" in c.documents[0][1]["caption"]
+    sent = c.documents[0][1]
+    assert sent["caption"].startswith("<b>SIRAJ MILK AGENCY</b>") and "Every balance adds up" in sent["caption"]
+    assert sent["parse_mode"] == "HTML"  # or the customer sees <b> tags
     assert not folder.exists() and "session" not in c.user_data  # statements are gone once the report is sent
 
 

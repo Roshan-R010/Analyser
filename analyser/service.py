@@ -41,7 +41,7 @@ class FileOutcome:
 @dataclass
 class ReportResult:
     pdf: Path
-    summary: str  # a few plain lines: who, when, money in/out, flags, checks
+    summary: str  # the message sent with it (Telegram HTML): see report/message.py
     all_checks_ok: bool
 
 
@@ -243,9 +243,8 @@ def _judge(path: Path, loaded: LoadedStatement) -> FileOutcome:
                            f"balance before them{_off_text(loaded)}; the report lists where." + _check_by_hand(loaded), loaded)
     if loaded.suspicious:
         return FileOutcome(SUSPICIOUS, path.name,
-                           f"The balances in this statement do not add up{_off_text(loaded)}, so it will be "
-                           "marked SUSPICIOUS in the "
-                           "report, with the places where it breaks. It may have been edited." + to_check, loaded)
+                           "This statement does not add up.\nIt will be marked SUSPICIOUS in the report."
+                           + (f"\n\n{to_check.strip()}" if to_check else ""), loaded)
     if not st.transactions:
         return FileOutcome(REJECTED, path.name, UNKNOWN_FORMAT_MESSAGE, loaded)
     return FileOutcome(REJECTED, path.name,
@@ -256,19 +255,10 @@ def _judge(path: Path, loaded: LoadedStatement) -> FileOutcome:
 def make_report(loaded: list[LoadedStatement], out_pdf: str | Path) -> ReportResult:
     """The report PDF for one borrower from statements that all passed `read_file`."""
     from analyser.analysis import analyse
+    from analyser.report.message import report_message
     from analyser.report.render import write_report
 
     report = analyse(loaded)
     paths = write_report(report, Path(out_pdf))
-    cf = report.cashflow
-    first = min(s.statement.period_from for s in report.statements if s.statement.period_from)
-    last = max(s.statement.period_to for s in report.statements if s.statement.period_to)
-    lines = [
-        report.borrower or "Statement report",
-        f"{first:%d %b %Y} to {last:%d %b %Y} · {len(report.statements)} statement(s)",
-        f"Money in ₹{inr(cf.total.credit)} · out ₹{inr(cf.total.debit)} · average balance ₹{inr(cf.total.avg_balance)}",
-    ]
-    lines += [f"{'⚠' if f.level in ('high', 'watch') else '•'} {f.text}" for f in report.flags[:5]]
-    failed = [c for c in report.checks if not c.ok]
-    lines.append(f"Checks: {len(report.checks) - len(failed)}/{len(report.checks)} passed")
-    return ReportResult(pdf=paths["pdf"], summary="\n".join(lines), all_checks_ok=not failed)
+    return ReportResult(pdf=paths["pdf"], summary=report_message(report),
+                        all_checks_ok=all(c.ok for c in report.checks))
