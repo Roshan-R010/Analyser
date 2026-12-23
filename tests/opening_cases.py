@@ -31,6 +31,7 @@ class Case:
     foot: str = ""  # under the table
     last: str = ""  # on a page of its own at the end
     entries: list | None = None
+    real: str = "40,000.00"  # the figure Claude has to point at
 
 
 def _box(*cells: tuple[str, str]) -> str:
@@ -64,6 +65,10 @@ CASES = [
     Case("called previous balance, among other figures", "claude", 
          head="<p>Opening Balance: 10,000.00</p>" + _box(("Previous Balance", "40,000.00"), ("Deposits", "5,000.00"), ("Withdrawals", "16,000.00"),
                    ("Current Balance", "29,000.00"))),
+    Case("after the first entries like TMB, with another figure above", "claude", real="33,500.00",
+         head="<p>Opening Balance: 0.00</p>", foot="<p>Balance at the start of this period: 33,500.00</p>"),
+    Case("after the first entries like TMB, in a summary box", "claude", real="37,500.00",
+         head=_box(("Closing Balance", "29,000.00"), ("Opening Balance", "37,500.00"))),
     Case("matches nothing, above the table", "check", head="<p>Opening Balance: 41,234.00</p>"),
     Case("matches nothing, in the table", "check", row=("01/02/2026", "OPENING BALANCE", "", "", "41,234.00")),
     Case("first entry changed", "check", head="<p>Opening Balance: 40,000.00</p>", entries=FIRST_EDITED),

@@ -54,9 +54,10 @@ def test_every_place_without_claude(pdfs, case, bank):
 @pytest.mark.parametrize("case", [c for c in CASES if c.want == "claude"], ids=lambda c: c.name)
 def test_claude_points_and_our_reader_reads(pdfs, case, bank):
     path = pdfs[case.name, bank]
-    claude = pointing_at(path, "40,000.00")
+    claude = pointing_at(path, case.real)
     out = service.read_file(path, layout_reader=LayoutReader(claude))
-    assert out.status == service.OK and out.loaded.statement.printed_opening == D("40000")
+    assert out.status == service.OK and out.loaded.statement.printed_opening == D(case.real.replace(",", ""))
+    assert out.loaded.statement.opening_balance == D("40000")  # always the one the entries prove
     assert len(claude.requests) == 1
 
 
@@ -109,6 +110,16 @@ def test_claude_cannot_clear_a_suspicious_statement(pdfs):
         path = pdfs[name, KNOWN]
         out = service.read_file(path, layout_reader=LayoutReader(pointing_at(path, "40,000.00")))
         assert out.status == service.SUSPICIOUS
+
+
+def test_the_closing_balance_is_never_taken_for_a_first_day_opening(tmp_path):
+    """All entries on one day: the closing balance is a first-day balance too, and proves nothing."""
+    from opening_cases import ENTRIES, Case
+    case = Case("one day", "check", head="<p>Opening Balance: 41,234.00</p>", entries=ENTRIES[:3],
+                foot="<p>Balance now: 33,500.00</p>")
+    path = make_pdf(tmp_path / "day.pdf", html(case, KNOWN))
+    out = service.read_file(path, layout_reader=LayoutReader(pointing_at(path, "33,500.00")))
+    assert out.status == service.CHECK and out.loaded.statement.printed_opening == D("41234")
 
 
 def test_a_failing_claude_leaves_the_check(pdfs):

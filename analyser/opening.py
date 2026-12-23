@@ -5,7 +5,7 @@ The entries prove what the account started with (the first balance, less the fir
 that disagrees may be another one: a summary box with its figures under its labels, the day the account was
 opened. Claude sees the first and last page, hidden (digits as 9, words as x, only a statement's labels kept),
 and points at the places it could be. We read the figures there from our own copy, and one counts only when it is
-exactly what the entries start from. So Claude can clear a figure we picked wrongly, and nothing else.
+exactly what the entries start from, or a balance of the first day (verify.py: some banks print it so). So Claude can clear a figure we picked wrongly, and nothing else.
 
     find_opening(loaded, path, password, reader) -> bool    (True: found, `loaded` now adds up)
 """
@@ -115,8 +115,15 @@ def find_opening(loaded, path, password: str | None, reader) -> bool:
     except Exception as e:  # noqa: BLE001 - never worse than without Claude
         log.warning("Opening balance not looked up: %s", type(e).__name__)
         return False
-    if st.opening_balance not in values:
-        return False
-    st.printed_opening = st.opening_balance
-    loaded.check = verify(st)
-    return loaded.check.ok
+    was, last = st.printed_opening, st.transactions[-1].balance
+    # What the entries start from first; then, by verify's rule, a balance of the first day (TMB prints it so)
+    for value in sorted((v for v in values if v is not None), key=lambda v: v != st.opening_balance):
+        if value == last and value != st.opening_balance:
+            continue  # the closing balance: on a one-day statement it is a first-day balance too
+        st.printed_opening = value
+        check = verify(st)
+        if check.ok:
+            loaded.check = check
+            return True
+    st.printed_opening = was
+    return False

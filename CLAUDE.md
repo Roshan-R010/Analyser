@@ -57,7 +57,7 @@ statement or password that isn't here. More skips mean private files are missing
 The opening balance (`verify.py`, `opening.py`): the entries prove what the account started with. A printed one that
 differs is accepted for any bank when it is a balance of the first day (TMB prints it so). Otherwise, when nothing
 else is off, Claude points at where it could be on the first and last page (`opening.hide_opening` hides them) and
-it counts only when the figure there matches the entries exactly. Still off: `LoadedStatement.opening_unclear`,
+the figure there goes through the same two checks (matches the entries, or a first-day balance). Still off: `LoadedStatement.opening_unclear`,
 "Please check the opening balance", never SUSPICIOUS. Made-up cases: `tests/opening_cases.py`; live:
 `tools/try_opening.py` (own ledger, Rs 5 cap).
 

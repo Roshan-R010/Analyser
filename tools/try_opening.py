@@ -1,6 +1,6 @@
 """The real Claude on made-up statements that print their opening balance in odd places (tests/opening_cases.py).
 
-    .venv\\Scripts\\python.exe tools\\try_opening.py
+    .venv\\Scripts\\python.exe tools\\try_opening.py ["part of a case's name"]
 
 Spend: one ledger file (out/opening/ledger.json) for every run. A call's worst cost is set aside before it is
 made, and it is refused when that would pass CAP_INR. Prices: Haiku 5.5, as in try_2c.py."""
@@ -71,14 +71,18 @@ def main() -> None:
     want = {"ok": "ok", "claude": "ok", "check": "check", "suspicious": "suspicious"}
     with tempfile.TemporaryDirectory() as tmp:
         jobs = []
+        only = " ".join(sys.argv[1:])  # part of a case's name: just those
         for i, case in enumerate(CASES):
+            if only not in case.name:
+                continue
             for bank, label in ((KNOWN, "known"), (NEW, "new")):
                 if label == "new" and case.want == "suspicious":
                     continue  # refused or passed on: step 2b's business, not this one's
                 path = Path(tmp) / f"{i}_{label}.pdf"
                 print_pdf(html(case, bank), path)
                 jobs.append((case.name, label, want[case.want], path))
-        jobs.append(("Excel, Balance B/F", "known", "ok", make_excel(Path(tmp) / "x.xlsx")))
+        if not only:
+            jobs.append(("Excel, Balance B/F", "known", "ok", make_excel(Path(tmp) / "x.xlsx")))
 
         def run(job):
             name, label, expected, path = job
