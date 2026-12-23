@@ -7,6 +7,7 @@ A statement that fails is never reported as if its numbers were right.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -28,10 +29,16 @@ class VerifyResult:
     rows_checked: int = 0
     breaks: list[BalanceBreak] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)  # totals mismatches etc.
+    opening_off: bool = False  # one of the problems is the printed opening balance
 
     @property
     def ok(self) -> bool:
         return not self.breaks and not self.problems and self.rows_checked > 0
+
+    @property
+    def only_opening_off(self) -> bool:
+        """Every entry, total and closing balance is right; only the printed opening balance is another figure."""
+        return self.opening_off and not self.breaks and len(self.problems) == 1 and self.rows_checked > 0
 
 
 def verify(st: Statement) -> VerifyResult:
@@ -76,6 +83,7 @@ def verify(st: Statement) -> VerifyResult:
         res.problems.append(f"Total credit read {total_cr} but statement prints {st.printed_total_credit}")
     if (st.printed_opening is not None and st.printed_opening != st.opening_balance
             and not _opening_after_first_rows(st)):
+        res.opening_off = True
         res.problems.append(f"Opening balance worked out as {st.opening_balance} "
                             f"but statement prints {st.printed_opening}")
     last = st.transactions[-1].balance
@@ -85,11 +93,9 @@ def verify(st: Statement) -> VerifyResult:
 
 
 def _opening_after_first_rows(st: Statement) -> bool:
-    """Tamilnad Mercantile Bank prints as "Opening Balance" the balance after the first few entries of
-    the first day. Accept it only for a bank known to do this, and only when it is exactly the balance
-    printed on one of those first-day entries (the entries themselves are still checked row by row)."""
-    if not st.opening_after_first_rows:
-        return False
+    """Some banks (Tamilnad Mercantile Bank) print as "Opening Balance" the balance after the first few
+    entries of the first day. Accepted for every bank, only when it is exactly the balance printed on one
+    of those first-day entries (the entries themselves are still checked row by row)."""
     first_day = st.transactions[0].date
     for t in st.transactions:
         if t.date != first_day:
@@ -97,6 +103,20 @@ def _opening_after_first_rows(st: Statement) -> bool:
         if t.balance == st.printed_opening:
             return True
     return False
+
+
+def settle_opening(st: Statement, check: VerifyResult) -> VerifyResult:
+    """An opening balance printed in the table (or with the totals) that the first entry does not follow, when
+    every entry after it does: the figure is what is off, so it is judged like one printed above the table
+    (accepted when it is a first-day balance, else the opening is to be checked). Not when the reader
+    missed something: then the first entry itself may be read wrong."""
+    first = st.transactions[0] if st.transactions else None
+    missed = st.unplaced or any(re.search(r"skipped|unreadable|no amount", w) for w in st.warnings)
+    if (check.problems or [b.index for b in check.breaks] != [0] or first.balance is None or missed
+            or st.printed_opening not in (None, st.opening_balance)):
+        return check
+    st.printed_opening, st.opening_balance = st.opening_balance, first.balance - first.amount
+    return verify(st)
 
 
 def _posting_end(tx, start: int, prev: Decimal) -> int | None:

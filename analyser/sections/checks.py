@@ -56,10 +56,11 @@ def build_checks(report) -> list[Check]:
         detail = f"{v.rows_checked} rows" if v.ok else _failed_detail(v, st.place)
         matched = printed_checks(st)
         if "opening" in matched and st.printed_opening != st.opening_balance:
-            # TMB prints the balance after the first few entries as its opening: say what was matched
+            # TMB (and any bank like it) prints the balance after the first few entries as its opening: say what was matched
             matched = [m if m != "opening" else "opening (after its first entries)" for m in matched]
         printed = f", matches the bank's printed {' and '.join(matched)}" if v.ok and matched else ""
-        checks.append(Check(f"Statement {st.statement_no} ({st.bank.upper()}): every balance adds up", v.ok,
+        what = "opening balance matches the entries" if v.only_opening_off else "every balance adds up"
+        checks.append(Check(f"Statement {st.statement_no} ({st.bank.upper()}): {what}", v.ok,
                             detail + printed))
     for acc, v in report.account_checks:
         checks.append(Check(f"Account ...{acc.account_no[-4:] or '?'}: statements join up", v.ok,

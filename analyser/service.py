@@ -13,7 +13,13 @@ from pathlib import Path
 
 from analyser.engine import UNKNOWN, LoadedStatement, UnknownFormat, load_statement
 from analyser.fmt import inr
-from analyser.sections.suspicion import check_pages, gap_amount, page_list
+from analyser.sections.suspicion import (
+    CHECK_OPENING,
+    check_pages,
+    gap_amount,
+    opening_differs,
+    page_list,
+)
 from analyser.unlock import PasswordRequired, StatementError, WrongPassword
 
 UNKNOWN_FORMAT_MESSAGE = ("This statement format does not exist in our system yet (the bank or its layout is not "
@@ -55,12 +61,21 @@ def read_file(path: str | Path, password: str | None = None, layout_reader=None)
     from analyser.excel import is_excel
     if is_excel(path):
         return _read_excel(Path(path), password, layout_reader)
-    outcome = _read_known(Path(path), password)
+    outcome = _opening_looked_up(Path(path), password, _read_known(Path(path), password), layout_reader)
     if outcome.status in (CHECK, SUSPICIOUS, REJECTED) and layout_reader is not None and outcome.loaded is not None:
         outcome = _repaired_known(Path(path), password, outcome, layout_reader)
     if outcome.status != REJECTED:
         return outcome
     return _read_new_layout(Path(path), password, layout_reader) or outcome
+
+
+def _opening_looked_up(path: Path, password: str | None, outcome: FileOutcome, layout_reader) -> FileOutcome:
+    """Everything adds up but the opening balance we found: Claude points at where it is printed, and it counts
+    only when the figure there is exactly what the entries start from (see opening.py)."""
+    from analyser.opening import find_opening
+    if outcome.loaded is not None and find_opening(outcome.loaded, path, password, layout_reader):
+        return _judge(path, outcome.loaded)
+    return outcome
 
 
 EXCEL_NOTE = "\nRead from an Excel file, which can be edited: ask for the bank's PDF before relying on it."
@@ -71,8 +86,9 @@ def _read_excel(path: Path, password: str | None, layout_reader) -> FileOutcome:
     could not read the sheet at all. Like PDFs, a new bank is used only when every balance adds up."""
     from analyser.excel import load_excel, sheet_text
     from analyser.new_layout import CLAUDE_NOTE, POOL_NOTE, build_profile, fill_details
+    from analyser.opening import find_opening
 
-    outcome = _read_known(path, password)
+    outcome = _opening_looked_up(path, password, _read_known(path, password), layout_reader)
     loaded = outcome.loaded
     if loaded is None:
         return outcome
@@ -84,6 +100,7 @@ def _read_excel(path: Path, password: str | None, layout_reader) -> FileOutcome:
             if hint is not None and outcome.status == REJECTED:
                 again = load_excel(path, password, hint)
                 if again.new_layout:  # every balance adds up
+                    find_opening(again, path, password, layout_reader)
                     loaded, note = again, CLAUDE_NOTE
             elif hint is not None:
                 fill_details(loaded, hint)
@@ -127,8 +144,10 @@ def _read_new_layout(path: Path, password: str | None, layout_reader) -> FileOut
         first_page_text,
         load_new_layout,
     )
+    from analyser.opening import find_opening
 
     def done(loaded: LoadedStatement, note: str) -> FileOutcome:
+        find_opening(loaded, path, password, layout_reader)
         loaded.suggested_profile = build_profile(loaded)  # sent to the developer with the PDF
         return _ok(path, loaded, note)
 
@@ -189,7 +208,18 @@ def _repaired_new(path: Path, password: str | None, layout_reader, hint) -> File
                        "the report lists where." + _check_by_hand(loaded), loaded)
 
 
+def _opening_to_check(path: Path, loaded: LoadedStatement) -> FileOutcome:
+    st = loaded.statement
+    when = f" · {st.period_from:%d %b %Y} to {st.period_to:%d %b %Y}" if st.period_from and st.period_to else ""
+    by_hand = _check_by_hand(loaded)  # a row the reader had to skip
+    return FileOutcome(CHECK, path.name, f"{st.bank.upper()}{when} · {len(st.transactions)} entries"
+                                         f"{'' if by_hand else ', all of them add up'}.\n{opening_differs(st)}\n"
+                                         f"{CHECK_OPENING}{by_hand}", loaded)
+
+
 def _ok(path: Path, loaded: LoadedStatement, note: str) -> FileOutcome:
+    if loaded.opening_unclear:
+        return _opening_to_check(path, loaded)
     st = loaded.statement
     when = f" · {st.period_from:%d %b %Y} to {st.period_to:%d %b %Y}" if st.period_from and st.period_to else ""
     return FileOutcome(OK, path.name, f"{st.bank.upper()}{when} · {len(st.transactions)} entries, every balance "
@@ -235,6 +265,8 @@ def _judge(path: Path, loaded: LoadedStatement) -> FileOutcome:
                 if loaded.second_reading else "")
         return FileOutcome(OK, path.name, f"{bank} · {st.period_from:%d %b %Y} to {st.period_to:%d %b %Y} · "
                                           f"{len(st.transactions)} entries, every balance adds up." + note, loaded)
+    if loaded.opening_unclear:
+        return _opening_to_check(path, loaded)
     if loaded.reader_gap:
         gaps = len(loaded.check.breaks)
         return FileOutcome(CHECK, path.name,

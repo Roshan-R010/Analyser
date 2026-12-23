@@ -54,6 +54,13 @@ statement or password that isn't here. More skips mean private files are missing
 3. A statement is used only when every balance adds up (`verify.py`). A file whose balances don't add up
    is refused, never shown wrong.
 
+The opening balance (`verify.py`, `opening.py`): the entries prove what the account started with. A printed one that
+differs is accepted for any bank when it is a balance of the first day (TMB prints it so). Otherwise, when nothing
+else is off, Claude points at where it could be on the first and last page (`opening.hide_opening` hides them) and
+it counts only when the figure there matches the entries exactly. Still off: `LoadedStatement.opening_unclear`,
+"Please check the opening balance", never SUSPICIOUS. Made-up cases: `tests/opening_cases.py`; live:
+`tools/try_opening.py` (own ledger, Rs 5 cap).
+
 Excel files (.xlsx, .xls; told by their content) skip all that: `excel.py` names the columns from the heading
 row and hands each row to the PDF reader's row builder. If the balances only follow with debit and credit
 exchanged on every row, the headings were reversed (Axis's CSV does this) and the report says so. Claude names
@@ -68,7 +75,7 @@ the owner adds them to `readers/profiles/` by hand.
 
 ## Claude API rules
 
-- Nothing reaches Claude unless it has gone through `layout_ai.hide_private`. Only text is sent, never the
+- Nothing reaches Claude unless it has gone through `layout_ai.hide_private` (or `hide_word`, `opening.hide_opening`). Only text is sent, never the
   PDF or an image. Names and addresses are hidden with or without a label. Claude points at the holder's
   name and we read it from our own copy, so a name never reaches Claude.
 - Any change to what is sent needs a test showing that a real name, address and number don't get through

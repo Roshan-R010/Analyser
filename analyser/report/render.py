@@ -19,7 +19,7 @@ from analyser.report.blocks import cashflow_page, returns_page, suspicion_page
 from analyser.fmt import inr, inr2
 from analyser.sections.loans import loan_blocks
 from analyser.sections.returns import FUNDS
-from analyser.sections.suspicion import FRESH_COPY, MARKED
+from analyser.sections.suspicion import CHECK_OPENING, FRESH_COPY, MARKED
 
 TEMPLATES = Path(__file__).parent / "templates"
 FONTS = TEMPLATES / "fonts"
@@ -160,7 +160,7 @@ def render_html(r: Report, generated: datetime | None = None) -> str:
     return env.get_template("report.html.j2").render(
         r=r, css=font_css() + "\n" + (TEMPLATES / "report.css").read_text(encoding="utf-8"),
         cash_page=cashflow_page(cf), returns_page=returns_page(r.returns), suspicion_page=suspicion_page(r),
-        suspect_nos={s.statement_no for s in r.suspicious},
+        suspect_nos={s.statement_no for s in r.suspicious}, check_nos={s["statement_no"] for s in r.to_check},
         returns_money=sum((b.amount or 0 for b in r.returns.bounces), Decimal(0)),
         returns_charges=sum((b.charge_total for b in r.returns.bounces), Decimal(0)),
         period=f"{_d(first)} – {_d(last)}", short_period=_short_period(first, last),
@@ -177,7 +177,7 @@ def render_html(r: Report, generated: datetime | None = None) -> str:
         loan_emis=[ln.emi for ln in r.loans if ln.emi and ln.payments],
         loan_has_chit=any(ln.type == "Chit fund" and ln.payments for ln in r.loans),
         generated=f"{(generated or datetime.now()):%d %b %Y, %I:%M %p}",
-        marked=MARKED, fresh_copy=FRESH_COPY,
+        marked=MARKED, check_opening=CHECK_OPENING, fresh_copy=FRESH_COPY,
         bank_name=lambda b: names.get(b, b.upper()), mask=_mask, amounts=_amounts, dates=_dates, months=_months,
         funds_count=sum(1 for b in r.returns.bounces if b.kind == FUNDS),
         chart_bars=charts.bars_in_out(labels, [m.credit for m in cf.months], [m.debit for m in cf.months]),

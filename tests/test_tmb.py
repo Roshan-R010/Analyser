@@ -1,5 +1,5 @@
 """Tamilnad Mercantile Bank: its "Opening Balance" is the balance after the first few entries of the
-first day. Checked without private files (all numbers are made up)."""
+first day. The rule holds for every bank. Checked without private files (all numbers are made up)."""
 from datetime import date
 from decimal import Decimal as D
 
@@ -7,23 +7,22 @@ from analyser.model import Statement, Transaction
 from analyser.verify import verify
 
 
-def _st(printed_opening, quirk=True):
+def _st(printed_opening, bank="tmb"):
     d1, d2 = date(2026, 9, 1), date(2026, 9, 2)
     tx = [Transaction(d1, "a", debit=D("1000"), balance=D("9000")),
           Transaction(d1, "b", credit=D("500"), balance=D("9500")),   # printed opening is this one
           Transaction(d1, "c", debit=D("200"), balance=D("9300")),
           Transaction(d2, "d", credit=D("700"), balance=D("10000"))]
-    return Statement(bank="tmb", transactions=tx, opening_balance=D("10000"),  # worked out from row 1
-                     printed_opening=printed_opening, printed_closing=D("10000"),
-                     opening_after_first_rows=quirk)
+    return Statement(bank=bank, transactions=tx, opening_balance=D("10000"),  # worked out from row 1
+                     printed_opening=printed_opening, printed_closing=D("10000"))
 
 
 def test_opening_printed_after_first_day_entries_is_accepted():
     assert verify(_st(D("9500"))).ok
 
 
-def test_without_the_bank_rule_the_same_statement_fails():
-    assert not verify(_st(D("9500"), quirk=False)).ok
+def test_any_bank_may_print_it_that_way():
+    assert verify(_st(D("9500"), bank="hdfc")).ok and verify(_st(D("9500"), bank="New bank")).ok
 
 
 def test_opening_that_is_no_first_day_balance_still_fails():
@@ -37,11 +36,19 @@ def test_opening_matching_a_later_day_balance_still_fails():
     assert not verify(st).ok
 
 
-def test_profile_reads_the_rule():
-    from analyser.profiles import load_profiles
-    from analyser.readers.generic import ReaderOptions
-    tmb = next(p for p in load_profiles() if p.id == "tmb")
-    assert ReaderOptions.from_profile(tmb.raw).opening_after_first_rows
+def test_the_real_statement_would_have_read_before_we_knew_the_bank(passwords, monkeypatch):
+    """12 Dec: TMB had no profile, so it was refused. With no TMB profile at all, it reads today, without Claude."""
+    from conftest import statement
+
+    from analyser import detect, engine, new_layout, profiles, service
+    path = statement("tmb_2073_2026-09-01_2026-12-11.pdf")
+    others = [p for p in profiles.load_profiles() if p.id != "tmb"]
+    for module in (detect, engine, new_layout, profiles):
+        if hasattr(module, "load_profiles"):
+            monkeypatch.setattr(module, "load_profiles", lambda: others)
+    out = service.read_file(path, passwords.get(path.name))
+    assert out.status == service.OK and len(out.loaded.statement.transactions) == 1393
+    assert out.loaded.new_layout.startswith("pool:") and out.loaded.statement.bank == "Tamilnad Mercantile Bank"
 
 
 # ---------------------------------------------------------------- wording (made-up names)

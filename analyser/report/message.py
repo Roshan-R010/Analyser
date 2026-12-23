@@ -8,7 +8,7 @@ from __future__ import annotations
 from html import escape as _escape
 
 from analyser.profiles import load_profiles
-from analyser.sections.suspicion import FRESH_COPY, MARKED
+from analyser.sections.suspicion import CHECK_OPENING, FRESH_COPY, MARKED
 
 LIMIT = 1000  # Telegram takes 1,024 characters under a file
 
@@ -57,7 +57,8 @@ def _suspicious(r) -> list[str]:
 def _good(r) -> str:
     """Bounces, loans and the rest are the report's job, not the message's."""
     if r.to_check:
-        return "\n".join(f"Please check {s['place']}{'s' if s['many_pages'] else ''} {s['pages']} "
+        return "\n".join(escape(f"{s['opening']}\n{CHECK_OPENING}") if "opening" in s else
+                         f"Please check {s['place']}{'s' if s['many_pages'] else ''} {s['pages']} "
                          "with the original statement." for s in r.to_check)
     return "✓ Every balance adds up." if r.all_checks_ok else "Some checks failed. They are listed in the report."
 

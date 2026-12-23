@@ -1046,7 +1046,10 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
         if copy:
             await asyncio.to_thread(save_unlocked, path, password, copy)
         with (copy or path).open("rb") as fh:
-            caption = (f"Read automatically ({new_layout}) for {user_id}: every balance adds up.\n"
+            caption = (f"Opening balance to check for {user_id}: the report was made. Is it printed in a new place?\n"
+                       f"{outcome.message[:300]}"
+                       if getattr(outcome.loaded, "opening_unclear", False) else
+                       f"Read automatically ({new_layout}) for {user_id}: every balance adds up.\n"
                        "Check it and add the attached file to analyser/readers/profiles/, so it reads at step 1."
                        if new_layout else
                        f"Read with gaps for {user_id}: the report was made. Some amounts sit off their rows or "

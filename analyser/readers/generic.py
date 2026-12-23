@@ -76,7 +76,6 @@ class ReaderOptions:
     rows_split_across_pages: bool = False
     # Entries posted together all print the balance after the last of them (see verify)
     grouped_balance: bool = False
-    opening_after_first_rows: bool = False
     extra_columns: list[tuple[str, str]] = field(default_factory=list)  # (heading regex, field)
     # Bank-specific printed totals: a regex with named groups "debit" and "credit"
     totals_pattern: str = ""
@@ -118,7 +117,6 @@ class ReaderOptions:
                    use_text_flow=bool(cfg.get("use_text_flow", False)),
                    rows_split_across_pages=bool(cfg.get("rows_split_across_pages", False)),
                    grouped_balance=bool(cfg.get("grouped_balance", False)),
-                   opening_after_first_rows=bool(cfg.get("opening_after_first_rows", False)),
                    heading_names=tuple(cfg.get("headings") or ()),
                    amounts_rounded=bool(cfg.get("amounts_rounded", False)))
 
@@ -162,8 +160,7 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
     """geometries: the pages' layouts if already read (see parallel.py); otherwise read here."""
     options = options or ReaderOptions()
     st = Statement(bank=bank, page_count=len(pdf.pages), statement_no=statement_no,
-                   grouped_balance=options.grouped_balance,
-                   opening_after_first_rows=options.opening_after_first_rows)
+                   grouped_balance=options.grouped_balance)
     table: Table | None = None
     rows: list[RawRow] = []
     lost: list[Lost] = []

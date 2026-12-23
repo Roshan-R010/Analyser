@@ -18,6 +18,7 @@ from analyser.fmt import inr, inr2
 
 MARKED = "So this statement is marked as suspicious."
 FRESH_COPY = "Please get a fresh statement directly from the bank."
+CHECK_OPENING = "Please check the opening balance with the original statement."
 MAX_PLACES = 3  # places told in words, in the message and on page 1 (the table on page 1 lists more)
 MAX_FINDINGS = 8  # places listed per statement; the count of the rest is still shown
 MANY_BREAKS = 3  # this many broken rows (or a printed-total mismatch) makes it "highly" suspicious
@@ -45,6 +46,11 @@ def page_list(pages: list[int]) -> str:
         else:
             runs.append([p, p])
     return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in runs)
+
+
+def opening_differs(st) -> str:
+    return (f"The entries start from {_rupees(st.opening_balance)}, "
+            f"but the opening balance says {_rupees(st.printed_opening)}.")
 
 
 @dataclass
@@ -98,8 +104,7 @@ def _totals(st, check) -> list[str]:
         out.append(f"The money received adds up to {_rupees(sum((t.credit for t in st.transactions), Decimal(0)))}, "
                    f"but the statement's total says {_rupees(st.printed_total_credit)}.")
     if differs("Opening balance worked"):
-        out.append(f"The entries start from {_rupees(st.opening_balance)}, "
-                   f"but the statement's opening balance says {_rupees(st.printed_opening)}.")
+        out.append(opening_differs(st))
     if differs("Closing balance"):
         out.append(f"The last entry leaves {_rupees(st.transactions[-1].balance)}, "
                    f"but the statement's closing balance says {_rupees(st.printed_closing)}.")
@@ -152,7 +157,8 @@ def build_suspicion(loaded: list) -> list[SuspiciousStatement]:
     """One entry for each statement that failed its check but was still readable."""
     out = []
     for ls in loaded:
-        if ls.check.ok or getattr(ls, "reader_gap", False):  # a gap our reader left is not a finding
+        # a gap our reader left, or an opening balance to compare, is not a finding
+        if ls.check.ok or getattr(ls, "reader_gap", False) or getattr(ls, "opening_unclear", False):
             continue
         st, check = ls.statement, ls.check
         tx = st.transactions
@@ -202,6 +208,10 @@ def suspicion_flag(s: SuspiciousStatement) -> str:
         return f"SUSPICIOUS: statement {s.statement_no}: its printed totals do not match its entries"
     return (f"SUSPICIOUS: statement {s.statement_no} does not add up on {s.place}"
             f"{'s' if ',' in s.pages or '-' in s.pages else ''} {s.pages}")
+
+
+def opening_flag(ls) -> str:
+    return f"Statement {ls.statement.statement_no}: {opening_differs(ls.statement)} {CHECK_OPENING}"
 
 
 def check_by_hand_flag(ls) -> str:

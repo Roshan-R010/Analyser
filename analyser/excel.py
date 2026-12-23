@@ -35,6 +35,7 @@ from analyser.new_layout import (
     IFSC_BANKS,
     MIN_ROWS,
     bank_label,
+    opening_to_check,
     pool_options,
     reader_section,
     trusted,
@@ -56,7 +57,7 @@ from analyser.readers.generic import (
 from analyser.readers.layout import field_for
 from analyser.readers.parse import parse_amount, parse_date
 from analyser.unlock import PasswordRequired, StatementError, WrongPassword
-from analyser.verify import BalanceBreak, VerifyResult, verify
+from analyser.verify import BalanceBreak, VerifyResult, settle_opening, verify
 
 OLE, ZIP = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", b"PK\x03\x04"  # .xls (and any locked file), .xlsx
 MAX_ROWS, MAX_COLS = 100_000, 200
@@ -442,7 +443,7 @@ def read_table(rows: list[Row], rules: list[tuple[str, str]]) -> Table:
 
 def _statement(tables: list[Table], header: str, bank: str, opt: ReaderOptions, swap: bool) -> tuple[Statement, VerifyResult]:
     st = Statement(bank=bank, source="excel", columns_swapped=swap, grouped_balance=opt.grouped_balance,
-                   opening_after_first_rows=opt.opening_after_first_rows, opening_balance=tables[0].opening)
+                   opening_balance=tables[0].opening)
     # A bank that cuts words where a line is full (ICICI) does so here too
     gap = "" if opt.description_join in ("auto", "") else " "
     rows = [replace(row, cells=dict(row.cells)) for table in tables for row in table.rows]
@@ -467,7 +468,7 @@ def _statement(tables: list[Table], header: str, bank: str, opt: ReaderOptions, 
             st.opening_balance = first.balance - first.amount
         st.period_from, st.period_to = first.date, st.transactions[-1].date
         _fill_blank_balances(st)
-    return st, verify(st)
+    return st, settle_opening(st, verify(st))
 
 
 def _printed_figures(st: Statement, header: str, head: list[str], foot: str, opt: ReaderOptions) -> None:
@@ -669,7 +670,7 @@ def _load(sheets: list[list[Row]], name: str, hint: LayoutHint | None, read_rows
 
     new_layout = ""
     if known == UNKNOWN or hint is not None:
-        if trusted(st, check):
+        if trusted(st, check) or opening_to_check(st, check):
             new_layout = "claude" if hint is not None else "pool:excel"
         elif known == UNKNOWN and check.breaks and len(st.transactions) >= MIN_ROWS and len(check.breaks) <= max(
                 MAX_SUSPECT_BREAKS, check.rows_checked // 5) and len(check.breaks) * 2 < check.rows_checked:

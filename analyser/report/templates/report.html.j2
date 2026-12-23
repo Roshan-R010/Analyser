@@ -50,13 +50,13 @@
 </div>
 {% elif r.to_check %}
 <div class="verdict warn">
-  <div class="vtitle">{% for s in r.to_check %}Check {{ s.place }}{{ 's' if s.many_pages }} {{ s.pages }}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>
+  <div class="vtitle">{% for s in r.to_check %}{% if s.opening %}Check the opening balance{% else %}Check {{ s.place }}{{ 's' if s.many_pages }} {{ s.pages }}{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>
   <div class="vtext">
     {% for s in r.to_check %}
-    <p>{% if r.statements|length > 1 %}<b>Statement {{ s.statement_no }}:</b> {% endif %}{{ s.breaks }} of {{ s.rows }}
+    <p>{% if r.statements|length > 1 %}<b>Statement {{ s.statement_no }}:</b> {% endif %}{% if s.opening %}{{ s.opening }} {{ check_opening }} {{ s.rest }}{% else %}{{ s.breaks }} of {{ s.rows }}
       {{ "entry is" if s.breaks == 1 else "entries are" }} printed in an unusual way and could not be matched to the
       balance before {{ "it" if s.breaks == 1 else "them" }}{% if s.off_by %} (₹{{ s.off_by|inr2 }}){% endif %}.
-      Compare {{ "it" if s.breaks == 1 else "them" }} with the original statement. Every other balance adds up.</p>
+      Compare {{ "it" if s.breaks == 1 else "them" }} with the original statement. Every other balance adds up.{% endif %}</p>
     {% endfor %}
   </div>
 </div>
@@ -120,7 +120,7 @@ Every figure comes from the {{ "Excel file" if s.statement.source == "excel" els
       <td class="n">{{ st.opening_balance|inr2 }}</td>
       <td class="n">{{ (st.transactions[-1].balance if st.transactions else None)|inr2 }}</td>
       <td class="n">{{ st.transactions|length }}</td>
-      <td class="{{ 'warnword' if st.statement_no in suspect_nos else 'goodword' }}">{{ 'Suspicious' if st.statement_no in suspect_nos else 'Verified' }}</td></tr>
+      <td class="{{ 'warnword' if st.statement_no in suspect_nos or st.statement_no in check_nos else 'goodword' }}">{{ 'Suspicious' if st.statement_no in suspect_nos else 'To check' if st.statement_no in check_nos else 'Verified' }}</td></tr>
   {% endfor %}
   </tbody>
 </table>

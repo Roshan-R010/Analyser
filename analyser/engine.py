@@ -21,7 +21,7 @@ from analyser.profiles import load_profiles
 from analyser.readers.generic import ReaderOptions, read_statement
 from analyser.readers.parallel import page_layouts
 from analyser.unlock import StatementError, open_statement
-from analyser.verify import VerifyResult, printed_checks, verify
+from analyser.verify import VerifyResult, printed_checks, settle_opening, verify
 
 FIRST_PAGE_DPI = 110
 MAX_PAGES = 1000  # longer files are refused at once: about 1 MB of memory a page at worst, on a 2 GB server
@@ -74,8 +74,14 @@ class LoadedStatement:
                                                 for b in self.check.breaks)
 
     @property
+    def opening_unclear(self) -> bool:
+        """Every entry adds up and only the printed opening balance is another figure: to be compared with
+        the original, never suspicious (banks print it in odd places, or after the first entries)."""
+        return self.reportable and self.check.only_opening_off
+
+    @property
     def suspicious(self) -> bool:
-        return self.reportable and not self.check.ok and not self.reader_gap
+        return self.reportable and not self.check.ok and not self.reader_gap and not self.opening_unclear
 
 
 def balances_out_of_step(st, check) -> set[int]:
@@ -222,6 +228,7 @@ def load_statement(path: str | Path, password: str | None = None, statement_no: 
             fetch(key_of(opt) for _, opt in second_options(options))
         if not check.ok and (again := second_reading(st, options, read)):
             st, check, how = again
+        check = settle_opening(st, check)
         details = read_details(header_text(pdf.pages[0].extract_text() or ""), raw)
         picture = _page_png(pdf.pages[0]) if with_picture else b""
     st.account_holder = details.holder

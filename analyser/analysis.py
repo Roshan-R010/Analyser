@@ -36,6 +36,8 @@ from analyser.sections.suspicion import (
     check_by_hand_flag,
     check_pages,
     gap_amount,
+    opening_differs,
+    opening_flag,
     page_list,
     suspicion_flag,
 )
@@ -73,11 +75,16 @@ class Report:
 
     @property
     def to_check(self) -> list[dict]:
-        """Statements with entries our reader could not match to the balance before them (a reader gap,
+        """Statements whose printed opening balance is another figure, or with entries our reader could not match to the balance before them (a reader gap,
         never suspicious): page 1 says which pages to compare with the original, instead of "Verified"."""
         out = []
         for ls in self.statements:
-            if getattr(ls, "reader_gap", False):
+            if getattr(ls, "opening_unclear", False):
+                pages = check_pages(ls)  # of rows the reader had to skip
+                out.append({"statement_no": ls.statement.statement_no, "opening": opening_differs(ls.statement),
+                            "rest": f"Also check {ls.statement.place} {page_list(pages)}." if pages
+                            else "Every other balance adds up."})
+            elif getattr(ls, "reader_gap", False):
                 c = ls.check
                 pages = check_pages(ls) or sorted({b.page_no for b in c.breaks})
                 out.append({"statement_no": ls.statement.statement_no, "breaks": len(c.breaks), "rows": c.rows_checked,
@@ -98,7 +105,8 @@ def analyse(loaded: list) -> Report:
             t.statement_no = i
     accounts = combine([ls.statement for ls in loaded])
     account_checks = []
-    suspect = {id(ls.statement) for ls in loaded if not ls.check.ok}  # suspicious, or a gap our reader left
+    # suspicious, or a gap our reader left (with only the opening balance to check, the entries do add up)
+    suspect = {id(ls.statement) for ls in loaded if not ls.check.ok and not ls.opening_unclear}
     for acc in accounts:
         # Joins are only worth checking between statements that each add up
         if len(acc.statements) > 1 and not any(id(st) in suspect for st in acc.statements):
@@ -125,6 +133,7 @@ def analyse(loaded: list) -> Report:
                                overdraft=any(acc.overdraft for acc in accounts))
     report.suspicious = build_suspicion(loaded)
     report.flags[:0] = ([Flag("high", suspicion_flag(s)) for s in report.suspicious]
-                        + [Flag("watch", check_by_hand_flag(ls)) for ls in loaded if ls.reader_gap])
+                        + [Flag("watch", check_by_hand_flag(ls)) for ls in loaded if ls.reader_gap]
+                        + [Flag("watch", opening_flag(ls)) for ls in loaded if ls.opening_unclear])
     report.checks = build_checks(report)
     return report
