@@ -72,6 +72,16 @@ def verify(st: Statement) -> VerifyResult:
             res.breaks.append(_brk(i, t, expected, t.balance))
         prev = t.balance  # carry on from the printed balance so one bad row = one break
 
+    # An unread row between two entries whose balances follow was no entry. At either end nothing proves that: it
+    # counts as one that does not add up, so a statement missing its last entry is never called complete
+    n = len(st.transactions)
+    for position, page_no, day in st.skipped:
+        if position in (0, n):
+            at = 0 if position == 0 else n - 1
+            balance = st.transactions[at].balance or ZERO
+            res.breaks.append(BalanceBreak(at, page_no, day, "", balance, balance))
+    res.breaks.sort(key=lambda b: b.index)
+
     total_dr = sum((t.debit for t in st.transactions), ZERO)
     total_cr = sum((t.credit for t in st.transactions), ZERO)
     # A bank may net a reversal off the column it was printed in rather than add it to the other

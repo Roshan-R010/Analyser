@@ -61,6 +61,10 @@ the figure there goes through the same two checks (matches the entries, or a fir
 "Please check the opening balance", never SUSPICIOUS. Made-up cases: `tests/opening_cases.py`; live:
 `tools/try_opening.py` (own ledger, Rs 5 cap).
 
+A summary box right under the table is kept out of the last entry (`generic._leave_out_box`, only when the entry's
+balance then follows). A dated row we could not read at either end of a statement (`Statement.skipped`) counts as
+a break of ours in `verify`: the report says which page to check, never "every balance adds up".
+
 Excel files (.xlsx, .xls; told by their content) skip all that: `excel.py` names the columns from the heading
 row and hands each row to the PDF reader's row builder. If the balances only follow with debit and credit
 exchanged on every row, the headings were reversed (Axis's CSV does this) and the report says so. Claude names

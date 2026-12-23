@@ -204,6 +204,7 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
         st.warnings.append("No transaction table found (format not supported yet)")
         return st
 
+    _leave_out_box(rows, table, options)
     sides_from_minus(rows)
     for row in rows:
         _add_row(st, row, options, lost)
@@ -448,6 +449,23 @@ def _join_at_page_break(rows: list[RawRow], tail: list[Line], head: list[Line], 
                 next_rows.remove(first)
             return True
     return None
+
+
+def _leave_out_box(rows: list[RawRow], table: Table, opt: ReaderOptions) -> None:
+    """A summary printed right under the table ("Withdrawals 16,000.00 | Closing 29,000.00") is read into the last
+    entry of that page, whose amounts then don't read, or read wrong. Its lines are left out from the bottom up, only until the
+    entry is whole and its balance follows from the entry before it: nothing is guessed."""
+    for i, row in enumerate(rows):
+        last_on_page = i == len(rows) - 1 or rows[i + 1].page_no != row.page_no
+        if not last_on_page or i == 0 or row.joined or len(row.lines) < 2:
+            continue
+        if _complete(row, table, opt) and _fits([row], rows[i - 1], rows[i + 1] if i + 1 < len(rows) else None):
+            continue
+        for k in range(len(row.lines) - 1, 0, -1):
+            made = _row_of(row.lines[:k], table, row.page_no, opt.description_spills)
+            if _complete(made, table, opt) and _fits([made], rows[i - 1], None):
+                rows[i] = made
+                break
 
 
 def _has_balance(row: RawRow | None) -> bool:
@@ -747,6 +765,7 @@ def _add_row(st: Statement, row: RawRow, opt: ReaderOptions, lost: list[Lost] | 
         side = amount_side(_cell(row, "drcr")) or amount_side(_cell(row, "amount"))
         if amount is None or not side:
             st.warnings.append(f"{where}: unreadable amount on {txn_date}: {_cell(row, 'amount')!r}")
+            st.skipped.append((len(st.transactions), row.page_no, txn_date.isoformat()))
             return
         debit, credit = (abs(amount), ZERO) if side == "dr" else (ZERO, abs(amount))
     else:
@@ -757,6 +776,7 @@ def _add_row(st: Statement, row: RawRow, opt: ReaderOptions, lost: list[Lost] | 
             st.warnings.append(
                 f"{where}: unreadable amount on {txn_date}: "
                 f"debit {_cell(row, 'debit')!r} credit {_cell(row, 'credit')!r}")
+            st.skipped.append((len(st.transactions), row.page_no, txn_date.isoformat()))
             return
         st.reversal_total += abs(min(debit, ZERO)) + abs(min(credit, ZERO))
         # A negative amount is a reversal: it moves the balance the other way

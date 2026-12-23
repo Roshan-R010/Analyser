@@ -62,11 +62,21 @@ def test_carried_and_brought_forward_at_the_page_break_are_left_out():
         assert check.ok and len(st.transactions) == 6, rules
 
 
-def test_without_the_method_the_same_pages_do_not_add_up():
+def test_at_the_foot_of_a_page_the_first_reading_leaves_it_out_too():
     first, second = two_pages(rules=False)  # no grid: the line joins the entry above it
     add_line(first, 136.5, "Carried forward", "1,00,400.00")
+    st, check = read([first, second])  # generic._leave_out_box
+    assert check.ok and len(st.transactions) == 6
+    assert not any("forward" in t.description.lower() for t in st.transactions)
+
+
+def test_without_the_method_a_line_mid_page_does_not_add_up():
+    first, second = two_pages(rules=False)
+    add_line(first, 108.5, "Balance c/f", "900.00")
     _st, check = read([first, second])
     assert not check.ok, "so the second reading is what fixes it, and the first stays as it was"
+    _st, check = read([first, second], skip_marker_lines=True)
+    assert check.ok
 
 
 def test_a_forward_line_in_the_middle_of_a_page_is_left_out():
