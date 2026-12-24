@@ -76,6 +76,7 @@ def pool_options() -> list[tuple[str, ReaderOptions]]:
         if key not in seen and opt != out[0][1]:
             seen.add(key)
             out.append((p.id, opt))
+    out.append(("one date a day", replace(out[0][1], date_once_a_day=True)))
     return out
 
 
@@ -195,7 +196,8 @@ def fill_details(loaded: LoadedStatement, hint: LayoutHint) -> None:
 _SWITCHES = {"description_join": "description_join", "rows_split_across_pages": "rows_split_across_pages",
              "grouped_balance": "grouped_balance", "y_tolerance": "y_tolerance", "fold_into_description": "fold_into_description",
              "short_ref_is_cheque": "short_ref_is_cheque", "cheque_max_digits": "cheque_max_digits",
-             "use_text_flow": "use_text_flow", "description_spills": "description_spills"}
+             "use_text_flow": "use_text_flow", "description_spills": "description_spills",
+             "date_once_a_day": "date_once_a_day"}
 
 
 def reader_section(opt: ReaderOptions) -> dict:

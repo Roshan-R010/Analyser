@@ -119,6 +119,8 @@ SECOND_METHODS = (
     ("tighter line spacing", "y_tolerance", 1.5),
     ("lines that are not entries left out", "skip_marker_lines", True),
 )
+# Tried last and never mixed with the others: every mix would double the time a suspicious statement takes
+ALONE_METHODS = (("date carried down to the entries without one", "date_once_a_day", True),)
 
 
 def second_options(options: ReaderOptions):
@@ -129,6 +131,9 @@ def second_options(options: ReaderOptions):
     for size in range(1, len(useful) + 1):
         for methods in combinations(useful, size):
             yield methods, replace(options, **{setting: value for _, setting, value in methods})
+    for method in ALONE_METHODS:
+        if getattr(options, method[1]) != method[2]:
+            yield (method,), replace(options, **{method[1]: method[2]})
 
 
 def second_reading(first: Statement, options: ReaderOptions, read) -> tuple[Statement, VerifyResult, str] | None:
@@ -239,7 +244,7 @@ def load_statement(path: str | Path, password: str | None = None, statement_no: 
     st.period_to = details.period_to or st.period_to
     if st.merged_sections > 1:
         st.period_from, st.period_to = covering_period(st.period_from, st.period_to, st.transactions)
-    used = replace(options, **{setting: value for name, setting, value in SECOND_METHODS
+    used = replace(options, **{setting: value for name, setting, value in (*SECOND_METHODS, *ALONE_METHODS)
                                if name in how.split(", ")}) if how else options
     return LoadedStatement(statement=st, check=check, file_name=Path(path).name, first_page_png=picture,
                            second_reading=how, reader_options=used)

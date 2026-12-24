@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import bisect
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from decimal import Decimal
 
@@ -102,6 +102,9 @@ class ReaderOptions:
     # Leave out lines inside the table that are not entries: "Carried forward" / "Brought forward" and the
     # column heading printed again. Second reading only (engine.SECOND_METHODS)
     skip_marker_lines: bool = False
+    # The date is printed only on the first entry of each day: an entry without one has the last date printed above
+    # it. Read this way only when the statement does not add up otherwise (engine.ALONE_METHODS), or by a profile
+    date_once_a_day: bool = False
 
     @classmethod
     def from_profile(cls, raw: dict | None) -> "ReaderOptions":
@@ -118,7 +121,8 @@ class ReaderOptions:
                    rows_split_across_pages=bool(cfg.get("rows_split_across_pages", False)),
                    grouped_balance=bool(cfg.get("grouped_balance", False)),
                    heading_names=tuple(cfg.get("headings") or ()),
-                   amounts_rounded=bool(cfg.get("amounts_rounded", False)))
+                   amounts_rounded=bool(cfg.get("amounts_rounded", False)),
+                   date_once_a_day=bool(cfg.get("date_once_a_day", False)))
 
 
 @dataclass
@@ -167,6 +171,7 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
     prev_tail: list[Line] = []
     prev_ruled = False
     page_texts: list[str] = []
+    last_date: str | None = None
     for page_no, page in enumerate(pdf.pages, start=1):
         geo = geometries[page_no - 1] if geometries else page_geometry(page, options.y_tolerance, options.use_text_flow)
         if options.totals_per_section:
@@ -184,6 +189,8 @@ def read_statement(pdf, bank: str = "unknown", options: ReaderOptions | None = N
             continue  # no table seen yet (cover page, summary page)
         else:
             start_y = 0.0
+        if options.date_once_a_day:
+            geo, last_date = _dates_carried_down(geo, table, start_y, last_date, page_no, st.warnings)
         carried: set[int] = set()
         if options.rows_split_across_pages and rows and rows[-1].page_no == page_no - 1:
             carried = _add_carried_over(geo, table, start_y, rows[-1])
@@ -285,6 +292,8 @@ def _fill_rounded_amounts(tx: list[Transaction], limit: Decimal = ROUNDING) -> N
             b.debit -= gap
         elif b.credit and b.credit + gap > 0:
             b.credit += gap
+        elif not b.debit and not b.credit:  # a few paise, printed as "0"
+            b.debit, b.credit = max(-gap, ZERO), max(gap, ZERO)
 
 
 # ---------------------------------------------------------------- rows
@@ -301,6 +310,51 @@ def _is_anchor(line_words: list[Word], table: Table) -> bool:
 _MONEY_WORD = re.compile(r"^(\(?-?[\d,]*\.\d{1,2}\)?(\(?(cr|dr)\)?)?\.?|\(?(cr|dr)\)?|-)$", re.I)
 _SPILL_CHECKED = {"debit": _MONEY_WORD, "credit": _MONEY_WORD, "amount": _MONEY_WORD, "balance": _MONEY_WORD,
                   "cheque_no": re.compile(r"^\d{6}$")}
+
+
+# At the start of a line only: a payment to "HDFC BANK LIMITED" or a shop called "TOTAL GAS" is an entry
+_TOTAL_LINE = re.compile(r"^\W*(?:(?:grand|page|sub)\W*)?total\b|^\W*(?:opening|closing)\s*balance|^\W*statement\s*summary", re.I)
+_DITTO = re.compile(r"^\W*(?:do|ditto)?\W*$", re.I)  # nothing, or a mark for "the same": -do-, a quote mark
+
+
+def _dates_carried_down(geo: PageGeometry, table: Table, start_y: float, last: str | None, page_no: int,
+                        warnings: list[str]) -> tuple[PageGeometry, str | None]:
+    """The page with the last printed date put on every entry that has none, and the last date for the next page.
+    Such an entry is a line with both an amount and a balance and nothing in its date column. Figures printed a
+    little under a dated line that has none of its own are that line's, not another entry's."""
+    date_col = table.by_field()["date"]
+    x, out = (date_col.x0 + date_col.x1) / 2, []
+    waiting = False  # the last dated line has no figures yet
+    for ln in geo.lines:
+        in_date = [w for w in ln.words if date_col.x0 <= w.xc < date_col.x1]
+        if ln.top > start_y and _is_anchor(ln.words, table):
+            last = " ".join(w.text for w in in_date)
+            waiting = "balance" not in _figures_on(ln, table)  # an opening line has a balance and no amount
+        elif (ln.top > start_y and _DITTO.match(" ".join(w.text for w in in_date)) and _has_figures(ln, table)
+              and not _TOTAL_LINE.match(ln.text) and not MARKER_LINE.search(ln.text)):
+            if waiting:
+                waiting = False
+            elif last is None:
+                warnings.append(f"page {page_no}: row without a readable date skipped: no date is printed above it")
+            else:
+                mark = {id(w) for w in in_date}
+                words = [w for w in ln.words if id(w) not in mark]
+                words.append(Word(last, x - 0.1, x + 0.1, words[0].top, words[0].bottom))
+                ln = Line(sorted(words, key=lambda w: w.x0))
+        out.append(ln)
+    return replace(geo, lines=out, words=[w for ln in out for w in ln.words]), last
+
+
+def _has_figures(ln: Line, table: Table) -> bool:
+    """An amount and a balance on one line."""
+    found = _figures_on(ln, table)
+    return "balance" in found and bool(found & {"debit", "credit", "amount"})
+
+
+def _figures_on(ln: Line, table: Table) -> set[str]:
+    """The columns this line has a figure in."""
+    return {col.field for w in ln.words if (col := table.column_of(w)) and re.search(r"\d", w.text)
+            and parse_amount(w.text) is not None}
 
 
 def _field_of(word: Word, table: Table, spills: bool) -> str | None:

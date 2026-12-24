@@ -72,9 +72,10 @@ def entries() -> list[tuple]:
     return out
 
 
-def build(path, sign="(Cr)", decimals=2, cut=True, carried=False, box=False, other_opening=False, shifts=()):
+def build(path, sign="(Cr)", decimals=2, cut=True, carried=False, box=False, other_opening=False, shifts=(), date_once=False, ditto=""):
     """sign: "(Cr)" beside each amount, or "-" for money out. decimals: 2, 1 or 0 on the amounts (balances always 2).
-    shifts: which of the offsets in RAW are used."""
+    shifts: which of the offsets in RAW are used. date_once: the date only on the first entry of each day, `ditto` on
+    the others."""
     rows, pages, p = entries(), [], Page()
     pages.append(p)
 
@@ -108,7 +109,8 @@ def build(path, sign="(Cr)", decimals=2, cut=True, carried=False, box=False, oth
             pages.append(p)
             y = heading(p, 60)
         mid = y + 9
-        p.text(40, mid, f"{day:%d-%b-}".upper() if turn and cut else f"{day:%d-%m-%Y}")
+        same_day = date_once and i and rows[i - 1][0] == day
+        p.text(40, mid, ditto if same_day else f"{day:%d-%b-}".upper() if turn and cut else f"{day:%d-%m-%Y}")
         for k, w in enumerate(words):
             p.text(110, mid + (k * 10 - 5 if len(words) == 2 else 0), w)
         if turn and cut:  # the year and the figures are on the next page

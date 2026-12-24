@@ -42,14 +42,14 @@ def test_methods_are_also_tried_together():
 def test_a_changed_amount_stays_broken_whatever_is_tried():
     tried = []
     assert second_reading(BROKEN, ReaderOptions(), _reader(lambda o: False, tried=tried)) is None
-    assert len(tried) == 15 and len({(o.use_text_flow, o.description_spills, o.y_tolerance, o.skip_marker_lines)
-                                     for o in tried}) == 15  # 4 methods: each alone, then every mix
+    assert len(tried) == 16 and len({(o.use_text_flow, o.description_spills, o.y_tolerance, o.skip_marker_lines, o.date_once_a_day)
+                                     for o in tried}) == 16  # 4 methods: each alone, then every mix; then the date carried down, alone
 
 
 def test_methods_already_in_use_are_not_repeated():
     tried = []
     second_reading(BROKEN, ReaderOptions(use_text_flow=True), _reader(lambda o: False, tried=tried))
-    assert len(tried) == 7 and all(o.use_text_flow for o in tried)
+    assert len(tried) == 8 and all(o.use_text_flow for o in tried)
 
 
 def test_it_cannot_pass_by_losing_entries():

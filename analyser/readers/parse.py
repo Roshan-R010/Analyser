@@ -83,11 +83,11 @@ def parse_amount(text: str) -> Decimal | None:
     if digits.replace(",", "").count(".") > 1:
         return None
     try:
-        value = Decimal(digits.replace(",", ""))
-    except InvalidOperation:
+        value = Decimal(digits.replace(",", "")).quantize(Decimal("0.01"))
+    except InvalidOperation:  # also more digits than any amount has: several numbers run together
         return None
     negative = bool(minus) or (open_b and close_b) or (side and side.lower() == "dr")
-    return (-value if negative else value).quantize(Decimal("0.01"))
+    return -value if negative else value
 
 
 def amount_side(text: str) -> str:

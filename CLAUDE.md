@@ -79,6 +79,10 @@ banks gave us: test new fixes in combination there, since problems that are fixe
 Figures printed so far off that they sit in the neighbour's row go back (`_give_back_amounts`), only when both
 balances then follow; never seen at a real bank so far.
 
+A date printed only on the first entry of each day (`date_once_a_day`): entries without one take the last date above them.
+Tried alone, after the other second readings (`engine.ALONE_METHODS`), and kept only when everything adds up; for a new bank it
+is last in the pool. PDFs only so far, not Excel. Tests: `tests/test_date_once_a_day.py`.
+
 The Telegram message (`report/message.py`) says only whose report it is and whether it adds up; for SUSPICIOUS, where
 and why. Bounces, loans and money in/out are the report's job. The name on a report comes only from the
 statements in it ("Statement report" when none prints one), never from an earlier one.
