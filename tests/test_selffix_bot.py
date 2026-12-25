@@ -116,6 +116,49 @@ def test_the_real_saved_fixes_solve_a_statement_nobody_wrote_them_for(tmp_path, 
     assert got.status == service.OK and figures(got) == REAL and not api.asked
 
 
+def printed_oddly(path, monkeypatch, **moved):
+    """The made-up statement with its dates, amounts and balances printed so many points lower (minus: higher)."""
+    import hard_statement as made
+    real = made.Page.text
+
+    def text(self, x, y, s, *a, **k):
+        what = ("dates" if re.fullmatch(r"\d\d-\d\d-\d{4}", s) else None if not re.search(r"\d\.\d\d", s) or y < 116
+                else {440: "amounts", 552: "balances"}.get(x))
+        return real(self, x, y + moved.get(what, 0), s, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(made.Page, "text", text)
+        return build(path, cut=False)
+
+
+SLID = {  # each was taken once, on 25 Dec 2026: every balance follows, and the report would have been wrong
+    "figures beside the next name": ("10_", dict(amounts=-16, balances=-16, dates=14)),
+    "the first amount lost": ("24_", dict(amounts=-16, balances=2)),
+    "names beside the next figures": ("10_", dict(amounts=16, balances=16, dates=14)),
+}
+
+
+@pytest.mark.parametrize("what", SLID)
+def test_a_reading_that_slid_by_one_entry_is_refused_though_every_balance_follows(what, tmp_path, monkeypatch):
+    number, moved = SLID[what]
+    code = next(REAL_SAVED.glob(number + "*.txt")).read_text("utf-8")
+    (selffix_run.SAVED / "01_saved.txt").write_text(code, "utf-8")
+    pdf = printed_oddly(tmp_path / "s.pdf", monkeypatch, **moved)
+    assert not fixed(pdf, Api())[1].self_fixed
+    selffix_run._seen.clear()
+    monkeypatch.setattr(selffix, "one_row_off", lambda *a: "")
+    _, got = fixed(pdf, Api())
+    texts = [t.description[:12] for t in got.loaded.statement.transactions]
+    assert got.self_fixed, "without the check it is taken"
+    assert (figures(got), texts) != (REAL, [w[:12] for _, w, *_ in entries()]), "and it is wrong"
+
+
+def test_claude_is_told_when_its_code_is_refused_for_that(tmp_path, monkeypatch):
+    number, moved = SLID["the first amount lost"]
+    api = Api(next(REAL_SAVED.glob(number + "*.txt")).read_text("utf-8"))
+    _, got = fixed(printed_oddly(tmp_path / "s.pdf", monkeypatch, **moved), api)
+    assert not got.self_fixed and "every balance follows, but" in api.sent[1]
+
+
 def test_saved_fixes_that_do_not_help_leave_it_to_claude(tmp_path, fixes_off):
     (selffix_run.SAVED / "01_no_help.txt").write_text("def fix(pages):\n    return []\n", "utf-8")
     api = Api(JOIN)

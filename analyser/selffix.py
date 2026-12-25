@@ -31,6 +31,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 from itertools import pairwise
@@ -1998,6 +1999,7 @@ def apply_code(code: str, geos: list[PageGeometry], opt, read) -> Applied:
     that does not match means. Each only when the code has that function, and each checked by its own rules."""
     names = _functions(code)
     moves, cells, refused, made = [], [], {}, geos
+    made_from = lay_out(copy.deepcopy(geos), opt)
     if "fix" in names or "cells" in names:
         sheet = lay_out(copy.deepcopy(geos), opt)
         if "fix" in names:
@@ -2023,7 +2025,55 @@ def apply_code(code: str, geos: list[PageGeometry], opt, read) -> Applied:
     if "meaning" in names and out.check.only_opening_off and _explained(st, run_code(
             code, "meaning", [_entries(st, pages), float(st.printed_opening)])):
         out.check = check_all(st)
+    if out.check.ok and (wrong := one_row_off(made_from, out)):
+        raise BadCode(wrong)
     return out
+
+
+def one_row_off(sheet: Sheet, now: Applied) -> str:
+    """Every balance follows, but the figures can still sit beside the wrong entries: when all of them move up or down by
+    one, each amount goes with its balance (25 Dec 2026: 31 entries, every one with its neighbour's figures). What tells:
+    an entry left out at either end that follows exactly, figures given to another entry than the text on their own
+    line, and a first or last entry without its amount or text. Measured with out/selffix/pairs.py."""
+    st, moved = now.statement, _moved(sheet, now)
+    row_of = {i: moved.get(i, it["row"]) for i, it in sheet.info.items()}
+    lines: dict[tuple[int, int], dict[str, list[int]]] = {}
+    for i, it in sheet.info.items():
+        lines.setdefault((sheet.words[i][0], round(it["top"] / 1.5)), {}).setdefault(it["column"], []).append(i)
+    tx = st.transactions
+    first, last = tx[0], tx[-1]
+    if first.balance is None or last.balance is None:
+        return ""
+    if not first.amount:  # no balance before it shows that its amount was lost
+        return "every balance follows, but the first entry has no amount: it is printed somewhere else"
+    if sum(not t.description.strip() for t in tx) * 10 < len(tx) and not (first.description.strip() and last.description.strip()):
+        return "every balance follows, but the first or the last entry has no text: the text may all be one entry off"
+    held = Counter((abs(t.amount), abs(t.balance)) for t in tx if t.balance is not None)
+    printed: Counter = Counter()
+    crossed = beside = 0
+    for on in lines.values():
+        figure = lambda column, on=on: [i for i in on.get(column, []) if sheet.info[i]["value"] is not None]
+        balances = figure("balance")
+        if len(balances) != 1:
+            continue
+        b = balances[0]
+        balance = abs(Decimal(str(sheet.info[b]["value"])).quantize(Decimal("0.01")))
+        amounts = {abs(Decimal(str(sheet.info[i]["value"])).quantize(Decimal("0.01"))) for c in ("amount", "debit", "credit") for i in figure(c)} - {0}
+        for a in amounts if len(amounts) == 1 else ():
+            printed[(a, balance)] += 1
+        text = {row_of.get(i) for c in ("description", "date") for i in on.get(c, [])} - {None}
+        if row_of.get(b) not in (None, NEW_ENTRY) and text and NEW_ENTRY not in text:
+            beside += 1
+            crossed += row_of[b] not in text
+    start = abs(first.balance - first.amount)
+    for (a, balance), n in printed.items():
+        if n > held[(a, balance)] and (balance == start or a and abs(last.balance) in (balance + a, balance - a, a - balance)):
+            return ("every balance follows, but an entry printed at the start or the end of the statement is left out, and it follows "
+                    "from the others too: the figures may all be one entry off")
+    if crossed > max(2, beside // 5):
+        return (f"every balance follows, but {crossed} balances went to another entry than the text or date printed on the same line: "
+                "the figures may be one entry off")
+    return ""
 
 
 def _printed_text(pages: list[PageInfo], t) -> str:

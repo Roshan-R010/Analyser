@@ -18,7 +18,8 @@ Started 24 Dec 2026. Last updated 25 Dec 2026. After each test run: update the t
 | 7 | Numbers changed in the PDF | Wrong printed numbers are always SUSPICIOUS, however many | All SUSPICIOUS | **202 of 202** | 25 Dec | Free | ✅ |
 | 8 | Descriptions | Names and text stay right after a fix | All exact | 29 of 41 cases fully right | 25 Dec | Free | 🟡 Improve |
 | 9 | Self-fix unit tests | Each small rule works | All pass | 159 of 159 | 25 Dec | Free | ✅ |
-| 10 | Full test suite | Nothing else in the bot broke | 0 failed | 1,412 passed, 10 skipped (7 of them run only on Linux) | 25 Dec | Free | ✅ |
+| 10 | Full test suite | Nothing else in the bot broke | 0 failed | 1,416 passed, 10 skipped (7 of them run only on Linux) | 25 Dec | Free | ✅ |
+| 23 | Two odd ways of printing at once, every saved fix (`out/selffix/pairs.py`) | A fix whose balances follow but whose names or amounts slid by one entry is refused | 0 wrong figures accepted | **0 in 60 pairs tried** (before the check: 3 kinds got through) | 25 Dec | Free | ✅ |
 
 ## 2. Tests still to make
 
@@ -57,6 +58,8 @@ Started 24 Dec 2026. Last updated 25 Dec 2026. After each test run: update the t
 | 25 Dec | Real Claude through the bot, 2 made-up statements | 1 solved, 1 "check page 3" (₹1.13) | The second was read right in all 32 entries: a box under the table, when dates are printed once a day, is taken for an unread entry. Never seen at a real bank |
 | 25 Dec | Good statements read as a new bank | 0 of 110 misread ones blamed on the bank | The whose-mistake rule holds for new banks too |
 | 25 Dec | The 41 saved codes on statements they were not written for | 28 of 35 solved free, 0 wrong | They are in the bot now, tried before Claude is asked |
+| 25 Dec | A made-up statement with two oddities | A saved fix gave every entry its neighbour's figures, and it was accepted | "Every balance follows" is not enough: `selffix.one_row_off` now also looks at the ends of the statement and at what is printed on one line. Our normal reader: 78 right, 0 wrong |
+| 25 Dec | Descriptions in the same pairs | In a few, part of a two-line name is missing | Known, not fixed: the report says "check the name and a few entries" |
 
 API money so far: **₹79.99**.
 
