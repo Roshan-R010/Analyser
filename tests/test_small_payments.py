@@ -18,20 +18,26 @@ def _listed(row):
     return sum(ln.count for ln in row.lines)
 
 
-def test_recurring_lists_only_payments_of_9000_or_more_but_totals_all():
+def test_recurring_lists_every_payment_however_small():
     [row] = build_recurring([_pay("8999.99", 1), _pay("9000", 2), _pay("20000", 3), _pay("500", 4)])
-    assert (_listed(row), row.hidden) == (2, 2)
-    assert (row.total, row.entries) == (D("38499.99"), 4)
+    assert (_listed(row), row.entries, row.total) == (4, 4, D("38499.99"))
 
 
-def test_a_party_paid_only_small_amounts_is_not_listed_as_recurring():
-    assert build_recurring([_pay("4000", m) for m in (1, 2, 3, 4)]) == []
+def test_recurring_needs_three_payments_and_5000_in_total():
+    dates = [date(2026, m, 5) for m in (1, 2, 3)]
+    for amount in ("4000", "2000"):  # 12,000 and 6,000 in all: shown, with every date
+        [row] = build_recurring([_pay(amount, m) for m in (1, 2, 3)])
+        [line] = row.lines
+        assert (line.amount, line.count, line.dates) == (D(amount), 3, dates)
+    assert build_recurring([_pay("2000", m) for m in (1, 2)]) == []
+    assert build_recurring([_pay("9000", m) for m in (1, 2)]) == []  # only two payments
+    assert build_recurring([_pay("1500", m) for m in (1, 2, 3)]) == []  # 4,500 in all
+    assert len(build_recurring([_pay("2000", 1), _pay("2000", 2), _pay("1000", 3)])) == 1  # exactly 5,000
 
 
-def test_a_lender_in_recurring_uses_the_5000_limit():
-    [row] = build_recurring([_pay("4999", 1, lender="X Fin"), _pay("5000", 2, lender="X Fin"),
-                             _pay("6000", 3, lender="X Fin")])
-    assert (_listed(row), row.hidden) == (2, 1)
+def test_a_lender_paid_three_times_is_in_recurring_whatever_the_total():
+    [row] = build_recurring([_pay("1000", m, lender="X Fin") for m in (1, 2, 3)])
+    assert (_listed(row), row.total) == (3, D("3000"))
 
 
 def test_loan_page_lists_payments_of_5000_or_more_and_all_money_received():
