@@ -3,7 +3,7 @@
 **Goal:** every good statement gets its report without coming to the owner. When our reader fails on a new layout,
 Claude writes one small fix, and our own code checks it.
 
-Started 24 Dec 2026. Last updated 25 Dec 2026. After each test run: update the table in part 1, and add a line to part 3.
+Started 24 Dec 2026. Last updated 26 Dec 2026. After each test run: update the table in part 1, and add a line to part 3.
 
 ## 1. Tests we have
 
@@ -27,7 +27,7 @@ Started 24 Dec 2026. Last updated 25 Dec 2026. After each test run: update the t
 |---|---|---|---|
 | 11 | Self-fix inside the bot: solved, not solved, same file twice, no network, other customers don't wait | Putting it in the bot | ✅ 25 Dec with a faked Claude (`tests/test_selffix_bot.py`), and once with the real one, ₹1.13 |
 | 12 | Limits per statement: Haiku ₹5, Sonnet the rest, ₹35 in total, 5 minutes | Putting it in the bot | ✅ 25 Dec (`tests/test_selffix_limits.py`) |
-| 13 | Claude's code can't reach files, internet or secrets on the server | Putting it in the bot | ✅ 25 Dec, 7 of 7 escapes stopped on Linux. Run once more on the server itself |
+| 13 | Claude's code can't reach files, internet or secrets on the server | Putting it in the bot | 🟡 7 of 7 escapes stopped on Ubuntu 24.04 and Debian (corrected test, in Docker). Still to pass on the server itself |
 | 14 | A saved code is tried first, and ignored when the balances don't follow | Saving codes | ✅ 25 Dec: 28 of 35 statements they were not written for solved free, 0 wrong (`out/selffix/library.py`) |
 | 15 | The owner's message for a new code, and its Remove button | Saving codes | ⬜ |
 | 16 | The command that copies saved codes to the laptop | Saving codes | ⬜ |
@@ -60,6 +60,7 @@ Started 24 Dec 2026. Last updated 25 Dec 2026. After each test run: update the t
 | 25 Dec | The 41 saved codes on statements they were not written for | 28 of 35 solved free, 0 wrong | They are in the bot now, tried before Claude is asked |
 | 25 Dec | A made-up statement with two oddities | A saved fix gave every entry its neighbour's figures, and it was accepted | "Every balance follows" is not enough: `selffix.one_row_off` now also looks at the ends of the statement and at what is printed on one line. Our normal reader: 78 right, 0 wrong |
 | 25 Dec | Descriptions in the same pairs | In a few, part of a two-line name is missing | Known, not fixed: the report says "check the name and a few entries" |
+| 25 Dec | The closed box, on the server | 7 failed, 21 passed | The test was wrong, not the box: it crashed on Ubuntu before trying the box, and on Debian it could pass for the wrong reason. Corrected, with a harmless run that must get through: 29 passed on both |
 
 API money so far: **₹79.99**.
 

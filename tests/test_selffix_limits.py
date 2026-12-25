@@ -134,12 +134,16 @@ ESCAPES = {
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the server is Linux")
-@pytest.mark.parametrize("what", ESCAPES)
+@pytest.mark.parametrize("what", [*ESCAPES, "nothing"])
 def test_linux_stops_it_even_if_our_own_check_is_passed(what, tmp_path):
     """As if the code had got hold of everything Python has: names["os"] and all the builtins."""
-    runner = selffix._RUNNER.replace('names = {"__builtins__"', 'import _socket\nnames = {"os": os, "__builtins__"', 1)
-    everything = [n for n in dir(__import__("builtins")) if not n.startswith("__")] + ["__import__"]
-    job = {"code": f"def fix():\n    {ESCAPES[what]}\n    return 'got out'", "name": "fix", "args": [], "builtins": everything}
+    runner = "import _socket" + selffix._RUNNER.replace('names = {"__builtins__"', 'names = {"os": os, "__builtins__"', 1)  # loaded before the box closes
+    runner = runner.replace('for n in job["builtins"]', "for n in dir(builtins)", 1)  # its own list: ours has extras (copyright, exit) that -S leaves out
+    body = ESCAPES.get(what, "len('nothing')")
+    job = {"code": f"def fix():\n    {body}\n    return 'got out'", "name": "fix", "args": [], "builtins": []}
     done = subprocess.run([sys.executable, "-I", "-S", "-c", runner], input=json.dumps(job).encode(), capture_output=True,
                           cwd=tmp_path, env={}, timeout=30, check=False)
+    if what == "nothing":  # so the others are stopped for what they do, not by this test's own set-up
+        assert json.loads(done.stdout) == {"answer": "got out"}, done.stderr
+        return
     assert done.returncode == -31 and not done.stdout, ("stopped by Linux (SIGSYS), not by an error", done.returncode, done.stdout, done.stderr)
