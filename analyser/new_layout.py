@@ -35,6 +35,7 @@ from analyser.readers.generic import ReaderOptions, read_statement
 from analyser.readers.layout import page_geometry, page_geometry_sets
 from analyser.readers.parallel import page_layouts
 from analyser.repair import repairable
+from analyser.selffix import read_well
 from analyser.unlock import open_statement
 from analyser.verify import VerifyResult, settle_opening, verify
 
@@ -118,11 +119,13 @@ def first_page_text(path: str | Path, password: str | None = None) -> str:
 
 
 def load_new_layout(path: str | Path, password: str | None = None, hint: LayoutHint | None = None,
-                    with_picture: bool = False, near_miss: bool = False) -> LoadedStatement | None:
+                    with_picture: bool = False, near_miss: bool = False,
+                    closest: bool = False) -> LoadedStatement | None:
     """Read with our banks' settings (no hint) or with Claude's column names (hint). The first reading
     whose balances all add up wins, then one where only the printed opening balance is off; None when none does. near_miss: when none does, the reading closest to
     adding up (a few spots off, see repair.repairable), not added up, for step 2c to repair; None when
-    none is that close."""
+    none is that close. closest: when none does, the one with the most entries that follow, however many are off, for the
+    self-fix (selffix_run.py)."""
     if hint is not None:
         base = hint.options()
         tries = [("claude", base)] + [("claude", opt) for _, opt in second_options(base)]
@@ -142,7 +145,7 @@ def load_new_layout(path: str | Path, password: str | None = None, hint: LayoutH
         if layouts is None:  # a short statement: each page parsed once here, for every setting
             sets = [page_geometry_sets(page, keys) for page in pdf.pages]
             layouts = {key: [s[k] for s in sets] for k, key in enumerate(keys)}
-        found, opening, closest = None, None, None
+        found, opening, near, most = None, None, None, 0
         for how, opt in tries:
             try:
                 st = read_statement(pdf, bank, opt, geometries=layouts[(opt.y_tolerance, opt.use_text_flow)])
@@ -154,9 +157,11 @@ def load_new_layout(path: str | Path, password: str | None = None, hint: LayoutH
                 break
             if opening is None and opening_to_check(st, check):  # another setting may still read it all
                 opening = st, check, how, opt
-            if near_miss and repairable(st, check) and (closest is None or len(check.breaks) < len(closest[1].breaks)):
-                closest = st, check, how, opt
-        found = found or opening or closest
+            if near_miss and repairable(st, check) and (near is None or len(check.breaks) < len(near[1].breaks)):
+                near = st, check, how, opt
+            if closest and (well := read_well(st)) > most:
+                near, most = (st, check, how, opt), well
+        found = found or opening or near
         if found is None:
             return None
         st, check, how, opt = found

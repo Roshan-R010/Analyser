@@ -18,15 +18,15 @@ Started 24 Dec 2026. Last updated 25 Dec 2026. After each test run: update the t
 | 7 | Numbers changed in the PDF | Wrong printed numbers are always SUSPICIOUS, however many | All SUSPICIOUS | **202 of 202** | 25 Dec | Free | ✅ |
 | 8 | Descriptions | Names and text stay right after a fix | All exact | 29 of 41 cases fully right | 25 Dec | Free | 🟡 Improve |
 | 9 | Self-fix unit tests | Each small rule works | All pass | 159 of 159 | 25 Dec | Free | ✅ |
-| 10 | Full test suite | Nothing else in the bot broke | 0 failed | 1,374 passed, 3 skipped | 25 Dec | Free | ✅ |
+| 10 | Full test suite | Nothing else in the bot broke | 0 failed | 1,407 passed, 10 skipped (7 of them run only on Linux) | 25 Dec | Free | ✅ |
 
 ## 2. Tests still to make
 
 | # | Test | Needed for | Status |
 |---|---|---|---|
-| 11 | Self-fix inside the bot: solved, "check", and sent to the owner | Putting it in the bot | ⬜ |
-| 12 | ₹35 limit per statement stops the spending | Putting it in the bot | ⬜ |
-| 13 | Claude's code can't reach files, internet or secrets on the server | Putting it in the bot | ⬜ |
+| 11 | Self-fix inside the bot: solved, not solved, same file twice, no network, other customers don't wait | Putting it in the bot | ✅ 25 Dec with a faked Claude (`tests/test_selffix_bot.py`), and once with the real one, ₹1.13 |
+| 12 | Limits per statement: Haiku ₹5, Sonnet the rest, ₹35 in total, 5 minutes | Putting it in the bot | ✅ 25 Dec (`tests/test_selffix_limits.py`) |
+| 13 | Claude's code can't reach files, internet or secrets on the server | Putting it in the bot | ✅ 25 Dec, 7 of 7 escapes stopped on Linux. Run once more on the server itself |
 | 14 | A saved code is tried first, and ignored when the balances don't follow | Saving codes | ⬜ |
 | 15 | The owner's message for a new code, and its Remove button | Saving codes | ⬜ |
 | 16 | The command that copies saved codes to the laptop | Saving codes | ⬜ |
@@ -54,8 +54,10 @@ Started 24 Dec 2026. Last updated 25 Dec 2026. After each test run: update the t
 | 25 Dec | Good statements we misread, first run | Old rule: 19 of 64 blamed on the bank | The live bot can call a good statement SUSPICIOUS |
 | 25 Dec | The same, after the fix, on two fresh sets | 0 of 210 | If the amount a balance needs is printed right there, it is our mistake |
 | 25 Dec | Changed numbers, every statement | 202 of 202 SUSPICIOUS | |
+| 25 Dec | Real Claude through the bot, 2 made-up statements | 1 solved, 1 "check page 3" (₹1.13) | The second was read right in all 32 entries: a box under the table, when dates are printed once a day, is taken for an unread entry. Never seen at a real bank |
+| 25 Dec | Good statements read as a new bank | 0 of 110 misread ones blamed on the bank | The whose-mistake rule holds for new banks too |
 
-API money so far: **₹78.86** (325 calls).
+API money so far: **₹79.99**.
 
 ## 4. Which to run, and when
 

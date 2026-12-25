@@ -8,6 +8,8 @@ only deals with its own chat or page. Nothing here prints or asks questions.
 """
 from __future__ import annotations
 
+import logging
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +23,8 @@ from analyser.sections.suspicion import (
     page_list,
 )
 from analyser.unlock import PasswordRequired, StatementError, WrongPassword
+
+log = logging.getLogger(__name__)
 
 UNKNOWN_FORMAT_MESSAGE = ("This statement format does not exist in our system yet (the bank or its layout is not "
                           "supported), so it was left out.")
@@ -37,6 +41,8 @@ class FileOutcome:
     message: str  # plain words for the person, safe to show
     loaded: LoadedStatement | None = None
     repaired: bool = False  # a known bank whose misplaced entries step 2c put right: the reader needs a look
+    self_fixed: str = ""  # solved by code Claude wrote (self_fix): what was wrong, for the owner
+    notes: str = ""  # not solved by it: what Claude found and why it was not used, for the owner
 
     @property
     def ok(self) -> bool:
@@ -68,6 +74,42 @@ def read_file(path: str | Path, password: str | None = None, layout_reader=None)
     if outcome.status != REJECTED:
         return outcome
     return _read_new_layout(Path(path), password, layout_reader) or outcome
+
+
+SELF_FIX_NOTE = "Some entries are printed in an unusual way: check the name and a few entries."
+
+
+def wants_self_fix(path: str | Path, outcome: FileOutcome, layout_reader) -> bool:
+    """We could not read it all, and it may be our reader. Never for the statement's own wrong numbers, nor when only
+    the opening balance differs (opening.py). PDFs only so far."""
+    from analyser.excel import is_excel
+    loaded = outcome.loaded
+    return (layout_reader is not None and os.environ.get("SELF_FIX", "").strip().lower() != "off"
+            and outcome.status in (CHECK, REJECTED)
+            and not (loaded is not None and (loaded.own_numbers or loaded.opening_unclear)) and not is_excel(path))
+
+
+def self_fix(path: str | Path, password: str | None, outcome: FileOutcome, layout_reader, purse) -> FileOutcome:
+    """The last step before the owner: Claude writes the fix our reader is missing (selffix_run.py). The outcome of
+    `read_file` in, a better one out, or the same one with what was tried in its notes."""
+    from analyser import selffix_run
+    path = Path(path)
+    try:
+        got = selffix_run.run(path, password, outcome.loaded, layout_reader, purse)
+        better = outcome
+        if got.how == selffix_run.SOLVED:
+            better = _ok(path, got.loaded, SELF_FIX_NOTE)
+            better.self_fixed = got.problem or "solved"
+        elif got.how == selffix_run.OWN_NUMBERS or got.how == selffix_run.SOME_LEFT and (
+                outcome.status == REJECTED or len(got.loaded.check.breaks) < len(outcome.loaded.check.breaks)):
+            better = _judge(path, got.loaded)
+        if not better.ok:
+            better = outcome
+        better.notes = got.notes
+        return better
+    except Exception as e:  # noqa: BLE001 - never worse than without it: the statement goes to the owner as before
+        log.warning("self-fix stopped: %s", type(e).__name__)
+        return outcome
 
 
 def _opening_looked_up(path: Path, password: str | None, outcome: FileOutcome, layout_reader) -> FileOutcome:
@@ -280,8 +322,9 @@ def _judge(path: Path, loaded: LoadedStatement) -> FileOutcome:
         return _opening_to_check(path, loaded)
     if loaded.reader_gap:
         gaps = len(loaded.check.breaks)
+        when = f" · {st.period_from:%d %b %Y} to {st.period_to:%d %b %Y}" if st.period_from and st.period_to else ""
         return FileOutcome(CHECK, path.name,
-                           f"{st.bank.upper()} · {st.period_from:%d %b %Y} to {st.period_to:%d %b %Y} · "
+                           f"{st.bank.upper()}{when} · "
                            f"{len(st.transactions)} entries. {gaps or 'A few'} of them could not be matched to the "
                            f"balance before them{_off_text(loaded)}; the report lists where." + _check_by_hand(loaded), loaded)
     if loaded.suspicious:

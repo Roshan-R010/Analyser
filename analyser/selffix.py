@@ -45,6 +45,7 @@ from analyser.verify import verify
 log = logging.getLogger(__name__)
 
 RUN_SECONDS = 20
+LIMIT = "not asked"
 TEXT_TRIES = 2  # for description lines left out, once every entry adds up
 MORE_TRIES = 6  # goes on this far while each try is better than all before it
 TRIES = 3  # no case of any test was ever solved after the third (24 Dec 2026)
@@ -133,12 +134,20 @@ def lay_out(geos: list[PageGeometry], opt) -> Sheet:
 
 _ATTRS = frozenset(["append", "extend", "insert", "pop", "remove", "sort", "reverse", "index", "count", "get", "items", "keys", "values", "setdefault", "update", "add", "discard", "union", "intersection", "difference", "copy", "split", "strip", "lstrip", "rstrip", "startswith", "endswith", "upper", "lower", "replace", "join", "zfill", "rsplit", "partition", "rpartition", "isdigit", "isalpha", "isalnum", "find"])
 _BUILTINS = ["abs", "all", "any", "bool", "dict", "enumerate", "filter", "float", "int", "len", "list", "map", "max", "min", "next", "range", "reversed", "round", "set", "sorted", "str", "sum", "tuple", "zip", "iter", "frozenset", "isinstance"]
-_BANNED = (ast.Import, ast.ImportFrom, ast.Global, ast.Nonlocal, ast.ClassDef, ast.With, ast.AsyncFunctionDef, ast.Await,
-           ast.Yield, ast.YieldFrom, ast.Delete)
+# Everything else Python has is refused, also what later versions add: "match" could read hidden attributes without a dot
+_NODES = frozenset("""Module FunctionDef arguments arg Return Assign AugAssign AnnAssign For While If Expr Pass Break Continue
+    Raise Try ExceptHandler Assert BoolOp NamedExpr BinOp UnaryOp Lambda IfExp Dict Set ListComp SetComp DictComp GeneratorExp
+    comprehension Compare Call keyword FormattedValue JoinedStr Constant Attribute Subscript Starred Name List Tuple Slice
+    Load Store And Or Add Sub Mult Div Mod Pow FloorDiv LShift RShift BitOr BitXor BitAnd Invert Not UAdd USub
+    Eq NotEq Lt LtE Gt GtE Is IsNot In NotIn""".split())
 
 
 class BadCode(ValueError):
     """The code breaks a rule. The text says which, and holds nothing of the statement."""
+
+
+class LimitReached(RuntimeError):
+    """Raised by ask(): the rupees or the minutes for this model are used up (selffix_ask.py)."""
 
 
 class NotShown(ValueError):
@@ -166,7 +175,7 @@ def check_code(code: str, name: str) -> None:
                     isinstance(c, ast.Constant) and type(c.value) is int for c in (v.elts if isinstance(v, ast.List) else [v]))
                 for k, v in zip(node.keys, node.values, strict=True)):
             raise BadCode(f"line {line}: it names a word, row or entry by its number. Write the rule that finds them on every page")
-        if isinstance(node, _BANNED):
+        if type(node).__name__ not in _NODES:
             raise BadCode(f"line {line}: {type(node).__name__} is not allowed")
         if isinstance(node, ast.Attribute) and node.attr not in _ATTRS:
             raise BadCode(f"line {line}: .{node.attr} is not allowed")
@@ -174,16 +183,50 @@ def check_code(code: str, name: str) -> None:
             raise BadCode(f"line {line}: names starting with __ are not allowed")
 
 
+# From close_the_box() on, Linux kills the process on any request but these (seccomp): no file can be opened, no program
+# started, no network used, whatever the code manages to call. If the box cannot be closed, the code is not run.
 _RUNNER = """
-import builtins, json, sys
+import builtins, json, os, sys
+if sys.platform.startswith("linux"):
+    import ctypes  # before the limits: afterwards no file can be opened
+
+def close_the_box():
+    kinds = {
+        "x86_64": (0xC000003E, [0, 1, 3, 5, 8, 9, 10, 11, 12, 13, 14, 15, 25, 28, 39, 60, 131, 202, 228, 231, 318]),
+        "aarch64": (0xC00000B7, [57, 62, 63, 64, 80, 93, 94, 98, 113, 132, 134, 135, 139, 172, 214, 215, 216, 222, 226, 233, 278])}
+    arch, allowed = kinds[os.uname().machine]
+    class Step(ctypes.Structure):
+        _fields_ = [("code", ctypes.c_ushort), ("jt", ctypes.c_ubyte), ("jf", ctypes.c_ubyte), ("k", ctypes.c_uint)]
+    class Program(ctypes.Structure):
+        _fields_ = [("len", ctypes.c_ushort), ("steps", ctypes.POINTER(Step))]
+    LOAD, EQUAL, RETURN, KILL, ALLOW = 0x20, 0x15, 0x06, 0x80000000, 0x7FFF0000
+    steps = [Step(LOAD, 0, 0, 4), Step(EQUAL, 1, 0, arch), Step(RETURN, 0, 0, KILL), Step(LOAD, 0, 0, 0)]
+    for number in allowed:
+        steps += [Step(EQUAL, 0, 1, number), Step(RETURN, 0, 0, ALLOW)]
+    steps.append(Step(RETURN, 0, 0, KILL))
+    program = Program(len(steps), (Step * len(steps))(*steps))
+    prctl = ctypes.CDLL(None, use_errno=True).prctl
+    prctl.argtypes = [ctypes.c_int] + [ctypes.c_ulong] * 4
+    if prctl(38, 1, 0, 0, 0) or prctl(22, 2, ctypes.addressof(program), 0, 0):
+        raise OSError(ctypes.get_errno())
+
 try:
     import resource
     resource.setrlimit(resource.RLIMIT_CPU, (SECONDS, SECONDS))
     resource.setrlimit(resource.RLIMIT_AS, (700 * 2**20, 700 * 2**20))
     resource.setrlimit(resource.RLIMIT_NOFILE, (3, 3))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
 except ImportError:
     pass
 job = json.load(sys.stdin)
+if sys.platform.startswith("linux"):
+    try:
+        close_the_box()
+    except BaseException:
+        sys.stdout.write('{"error": "BoxNotClosed", "line": null}')
+        sys.stdout.flush()
+        os._exit(1)
 names = {"__builtins__": {n: getattr(builtins, n) for n in job["builtins"]}}
 names["__builtins__"].update({"True": True, "False": False, "None": None, "ValueError": ValueError,
     "KeyError": KeyError, "IndexError": IndexError, "TypeError": TypeError, "Exception": Exception,
@@ -200,6 +243,8 @@ except BaseException as e:
         tb = tb.tb_next
     text = json.dumps({"error": type(e).__name__, "line": line})  # never the message: it can quote the statement
 sys.stdout.write(text)
+sys.stdout.flush()
+os._exit(0)
 """.replace("SECONDS", str(RUN_SECONDS))
 
 
@@ -1699,6 +1744,11 @@ class Result:
         return self.check.ok
 
 
+def read_well(st) -> int:
+    """How many entries follow from the one before: which of several readings is the closest."""
+    return len(st.transactions) - len(check_all(st).breaks) - _skipped(st) if st.transactions else 0
+
+
 def _skipped(st) -> int:
     return sum("skipped" in w or "unreadable" in w for w in st.warnings)
 
@@ -2086,7 +2136,8 @@ def solve(geos: list[PageGeometry], opt, read, ask, tries: int = TRIES, bigger=N
                 _solve(again, geos, opt, read, asked, tries)
             except NotShown:
                 break
-            if again.tries and again.tries[0]["outcome"] == "no usable answer":
+            if again.tries and (again.tries[0]["outcome"] == "no usable answer"
+                                or again.tries[0]["outcome"].startswith(LIMIT)):
                 continue
             tried = [*done, *again.tries]
             if again.usable or (again.code and _rank(again) < _rank(result)):
@@ -2138,7 +2189,7 @@ def _complete_text(result: Result, sheet: Sheet, best: Applied, moved: dict[int,
             answer = json.loads(ask(SYSTEM, SCHEMA, [first, {"role": "assistant", "content": json.dumps({"problem": problem, "code": code})},
                                                     {"role": "user", "content": asked}]) or "")
             problem, code = str(answer["problem"]), str(answer["code"])
-        except (ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError, LimitReached):
             return
         step = {"problem": problem, "code": code}
         result.tries.append(step)
@@ -2177,7 +2228,11 @@ def _solve(result: Result, geos: list[PageGeometry], opt, read, ask, tries: int)
         if n >= tries and (since > 1 or not result.code):
             break
         since += 1
-        answer = ask(SYSTEM, SCHEMA, messages)
+        try:
+            answer = ask(SYSTEM, SCHEMA, messages)
+        except LimitReached as e:
+            result.tries.append({"problem": "", "code": "", "outcome": f"{LIMIT}: {e}"})
+            break
         try:
             answer = json.loads(answer or "")
             problem, code = str(answer["problem"]), str(answer["code"])

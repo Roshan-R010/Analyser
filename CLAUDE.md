@@ -55,6 +55,10 @@ statement or password that isn't here. More skips mean private files are missing
      and the line and cells where the holder's name is. Our own reader then reads every page.
    - 2c (Claude, `repair.py`): a few entries that don't add up because of how they are printed. Claude moves
      printed words, never changes a number. For a new bank at least 95% of the entries must already add up.
+   - Self-fix (Claude, last step before the owner; `service.self_fix` → `selffix_run.py`): Claude writes a small function
+     that our code runs in a closed box (`selffix.run_code`; seccomp on Linux) and keeps only when the balances follow.
+     Haiku up to Rs 5, then Sonnet up to Rs 35 in total, 5 minutes (`selffix_ask.Purse`). PDFs only. Solved: the owner
+     gets one line, no PDF. Not solved: the PDF as before, with what Claude tried. `SELF_FIX=off` in `.env` stops it.
 3. `verify.py` decides. Known bank: adds up = OK; the bank's own numbers don't = SUSPICIOUS; our reader missed
    something, or only the opening balance differs = "please check" (never SUSPICIOUS, never "our mistake").
    Whose mistake it is: `engine.whose_mistake` (`selffix.nothing_left`). SUSPICIOUS only when every printed figure was
@@ -105,7 +109,7 @@ the owner adds them to `readers/profiles/` by hand.
 
 ## What Claude is used for
 
-Only when our own reader is stuck, about Rs 0.10 a call. It never sees real amounts, account numbers or customer
+Only when our own reader is stuck, about Rs 0.10 a call (the self-fix: more, see its limits). It never sees real amounts, account numbers or customer
 names, and never gives or changes a number: our reader reads every figure and the balances must follow.
 
 | When | What Claude does | Where |
@@ -113,6 +117,7 @@ names, and never gives or changes a number: our reader reads every figure and th
 | New bank we can't read, PDF or Excel (2b) | names the columns, the bank, and where the holder's name is | `layout_ai.py` (`LayoutReader.read`) |
 | New bank read free (2a), but no bank or holder name | the same call, for the names only | `new_layout.fill_details` |
 | A few entries off because of how they are printed (2c) | says which printed word belongs to which entry | `repair.py` |
+| Still not read after all that (self-fix) | writes the one fix our reader is missing, as code | `selffix.py`, `selffix_run.py`, `selffix_ask.py` |
 | Only the opening balance differs | points at where it could be printed | `opening.py` |
 
 A new use needs a row here and in section 3 of `../botfather/privacy_policy.txt`.
@@ -125,7 +130,7 @@ A new use needs a row here and in section 3 of `../botfather/privacy_policy.txt`
 - Any change to what is sent needs a test showing that a real name, address and number don't get through
   (see the KOTAK_LIKE / INDIAN_LIKE pages in `tests/test_new_bank.py`).
 - Model: `claude-haiku-5-5` (`layout_ai.DEFAULT_MODEL`), about Rs 0.10 a statement. Don't move to a bigger
-  model unless the owner asks. A hidden ceiling of 30 Claude readings a day per team
+  model unless the owner asks (they did for the self-fix: Sonnet after Haiku, 25 Dec 2026). A hidden ceiling of 30 Claude readings a day per team
   (or single buyer) guards against runaway cost (`AI_DAILY_CAP`); owners are unlimited.
 - Unit tests use `FakeClaude` and cost nothing. A live test costs real money: agree a rupee budget with the
   owner first, and enforce it with one spend ledger shared by every process.

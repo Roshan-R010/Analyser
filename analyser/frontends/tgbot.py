@@ -69,6 +69,7 @@ from analyser.accounts import (DEFAULT_PLAN, PERSON, PERSON_PRICE_INR, PLANS, RE
 from analyser.excel import is_excel
 from analyser.frontends.razorpay import Razorpay, RazorpayError
 from analyser.report.message import fit
+from analyser.selffix_ask import HAIKU, Purse, price
 from analyser.unlock import save_unlocked
 
 log = logging.getLogger("tgbot")
@@ -90,6 +91,7 @@ FORWARD_KEEP = 47 * 3600
 FORWARD_GRACE = 3600  # past its time by this much, Telegram's 48 hours are over: stop trying
 IST = timezone(timedelta(hours=5, minutes=30))
 AI_DAILY_CAP = 30  # hidden safety ceiling on Claude readings per team (or buyer) a day; owners have no limit
+FIXING = asyncio.Semaphore(1)  # one self-fix at a time, beside BUSY: it mostly waits for Claude, and nobody else should wait for it
 BUSY = asyncio.Semaphore(1)  # reading and printing are heavy: one at a time, everyone else waits their turn
 
 MENU_REPORT, MENU_CLEAR, MENU_PLAN, MENU_HELP = "📄 Make report", "🔄 Start over", "💳 My plan", "❓ Help"
@@ -965,6 +967,31 @@ def _layout_reader_for(user_id: int, context: ContextTypes.DEFAULT_TYPE):
     return reader
 
 
+SMALL_HELP_SECONDS = 60  # the most of the customer's 5 minutes that what came before the self-fix takes from it
+
+
+def _tokens(reader) -> tuple[int, int]:
+    return getattr(reader, "tokens_in", 0), getattr(reader, "tokens_out", 0)
+
+
+def _count_ai_read(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> None:
+    accounts: Accounts | None = context.application.bot_data.get("accounts")
+    if accounts is not None:
+        accounts.record_ai_read(user_id, now())
+
+
+async def _tell_solved(context: ContextTypes.DEFAULT_TYPE, user_id: int, outcome: service.FileOutcome) -> None:
+    """The self-fix solved it: the owner gets one line and no statement, there is nothing to do."""
+    admin = context.application.bot_data.get("admin")
+    if not admin or admin == user_id:
+        return
+    try:
+        await context.bot.send_message(admin, f"✓ Solved by itself for {user_id} ({outcome.loaded.statement.bank}).\n"
+                                              f"{outcome.self_fixed[:300]}\nThe report can be made. Nothing for you to do.")
+    except TelegramError as e:
+        log.warning("solved message not delivered: %s", type(e).__name__)
+
+
 def _say_new_format(update: Update, loop):
     """What the reader calls, from its own thread, when it asks Claude: the person is told once per statement."""
     told = False
@@ -994,14 +1021,24 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
             if reader is None:
                 return await asyncio.to_thread(service.read_file, path, password)
             before = reader.calls  # one statement at a time (BUSY), so the difference is this one's
-            reader.on_call = _say_new_format(update, asyncio.get_running_loop())
+            tokens = _tokens(reader)
+            say = reader.on_call = _say_new_format(update, asyncio.get_running_loop())
+            purse = Purse(getattr(reader, "client", None), started=time.monotonic(), on_call=say)
             try:
-                return await asyncio.to_thread(service.read_file, path, password, layout_reader=reader)
+                outcome = await asyncio.to_thread(service.read_file, path, password, layout_reader=reader)
             finally:
                 reader.on_call = None
-                accounts: Accounts | None = context.application.bot_data.get("accounts")
-                if reader.calls > before and accounts is not None:
-                    accounts.record_ai_read(user_id, now())
+                asked = reader.calls > before
+                if asked:
+                    _count_ai_read(context, user_id)
+            purse.inr = price(getattr(reader, "model", HAIKU), *(b - a for a, b in zip(tokens, _tokens(reader), strict=True)))
+        if service.wants_self_fix(path, outcome, reader):
+            async with FIXING:
+                purse.started = max(purse.started, time.monotonic() - SMALL_HELP_SECONDS)  # not the wait for another's
+                outcome = await asyncio.to_thread(service.self_fix, path, password, outcome, reader, purse)
+            if purse.calls and not asked:
+                _count_ai_read(context, user_id)
+        return outcome
     outcome = await _with_progress(update, "reading the statement", read())
     name = s.shown(outcome.name)
     number = Path(outcome.name).stem
@@ -1026,7 +1063,9 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
             if password:
                 s.password = password  # the next statement of this borrower is probably locked with it too
             s.files.append(outcome)
-            if getattr(outcome.loaded, "new_layout", "") or outcome.status == service.CHECK or _for_review(outcome):
+            if outcome.self_fixed:
+                await _tell_solved(context, user_id, outcome)
+            elif getattr(outcome.loaded, "new_layout", "") or outcome.status == service.CHECK or _for_review(outcome):
                 await _send_to_developer(update, context, path, password, outcome)  # so the layout gets fixed
             mark = "⚠" if outcome.status in (service.SUSPICIOUS, service.CHECK) else "✓"
             await update.effective_message.reply_text(f"{mark} {name}\n{outcome.message}", reply_markup=AFTER_STATEMENT)
@@ -1055,7 +1094,7 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
     so the password never travels. True when it was delivered."""
     admin = context.application.bot_data.get("admin")
     user_id = update.effective_user.id
-    new_layout = getattr(outcome.loaded, "new_layout", "") if outcome.ok else ""
+    new_layout = getattr(outcome.loaded, "new_layout", "") if outcome.status == service.OK else ""
     wanted = (service.REJECTED, service.UNREADABLE, service.CHECK)
     if not admin or admin == user_id or not (new_layout or outcome.status in wanted or _for_review(outcome)):
         return False
@@ -1085,7 +1124,7 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
                        if outcome.repaired else
                        f"Unsupported statement from {user_id}\n{outcome.status}: {outcome.message[:300]}\n"
                        f"When it works, reply /sendreport to this message (or send /notify {user_id} to "
-                       "ask them to send it again).") + FORWARD_NOTE
+                       "ask them to send it again).") + (f"\n\nClaude tried:\n{outcome.notes}" if outcome.notes else "") + FORWARD_NOTE
             sent = [await context.bot.send_document(chat_id=admin, document=fh, filename=s.shown(path.name),
                                                     caption=caption)]
         if new_layout:
