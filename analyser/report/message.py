@@ -17,6 +17,9 @@ def escape(text: str) -> str:
     return _escape(text, quote=False)
 
 
+MAX_LINES = 10  # pages listed in the message; the report lists all
+
+
 def fit(text: str, limit: int = LIMIT) -> str:
     """Whole paragraphs only, so bold never loses its end."""
     parts = text.split("\n\n")
@@ -47,7 +50,9 @@ def _suspicious(r) -> list[str]:
             parts.append("\n".join([f"<b>{escape(where)}</b>", *map(escape, p.lines), f"<b>{escape(p.gap)}</b>"]
                                    if p.gap else [f"<b>{escape(where)}</b>", *map(escape, p.lines)]))
         if s.more_places:
-            parts.append(f"+{s.more_places} more {'place' if s.more_places == 1 else 'places'}, listed in the report")
+            shown, rest = s.lines[:MAX_LINES], len(s.lines) - MAX_LINES
+            parts.append("\n".join([f"<b>{s.breaks} entries don't add up in all:</b>", *map(escape, shown),
+                                    *([f"+{rest} more {'page' if rest == 1 else 'pages'}, listed in the report"] if rest > 0 else [])]))
         if not s.places:
             parts.append("\n".join(([f"<b>{escape(whose)}</b>"] if whose else []) + [escape(t) for t in s.totals]))
     parts.append(f"{MARKED}\n{FRESH_COPY}")

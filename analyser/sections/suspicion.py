@@ -19,8 +19,8 @@ from analyser.fmt import inr, inr2
 MARKED = "So this statement is marked as suspicious."
 FRESH_COPY = "Please get a fresh statement directly from the bank."
 CHECK_OPENING = "Please check the opening balance with the original statement."
-MAX_PLACES = 3  # places told in words, in the message and on page 1 (the table on page 1 lists more)
-MAX_FINDINGS = 8  # places listed per statement; the count of the rest is still shown
+MAX_PLACES = 2  # places explained, in the message and in the report; of all the others only the page and line (the owner)
+MAX_FINDINGS = 2
 MANY_BREAKS = 3  # this many broken rows (or a printed-total mismatch) makes it "highly" suspicious
 
 
@@ -46,6 +46,21 @@ def page_list(pages: list[int]) -> str:
         else:
             runs.append([p, p])
     return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in runs)
+
+
+def lines_off(loaded) -> list[str]:
+    """Every entry that is off as "Page 3: lines 5, 8-9": its place among the entries of that page, from the top."""
+    st = loaded.statement
+    if st.place != "page":  # a sheet's rows have numbers of their own
+        return [f"Rows {page_list(sorted({b.page_no for b in loaded.check.breaks}))}"]
+    tops: dict[int, list[tuple[float, int]]] = {}
+    for i, t in enumerate(st.transactions):
+        tops.setdefault(t.page_no, []).append((t.row_top or 0, i))
+    line_of = {i: n for rows in tops.values() for n, (_, i) in enumerate(sorted(rows), 1)}
+    by_page: dict[int, set[int]] = {}
+    for b in loaded.check.breaks:
+        by_page.setdefault(st.transactions[b.index].page_no, set()).add(line_of[b.index])
+    return [f"Page {p}: line{'s' if len(n) > 1 else ''} {page_list(sorted(n))}" for p, n in sorted(by_page.items())]
 
 
 def opening_differs(st) -> str:
@@ -129,6 +144,8 @@ class SuspiciousStatement:
     totals: list[str] = field(default_factory=list)  # printed totals that disagree, in plain words
     account_end: str = ""  # last 4 digits, to tell two statements apart
     pages_not_told: bool = False  # there are pages to check that `places` does not name
+    lines: list[str] = field(default_factory=list)  # every entry that is off, "Page 3: lines 5, 8-9"
+    unread_pages: str = ""  # pages to check by hand on which no entry is off: a row there could not be read
 
     @property
     def more_places(self) -> int:
@@ -197,7 +214,9 @@ def build_suspicion(loaded: list) -> list[SuspiciousStatement]:
             pages=page_list(check_pages(ls)), place=st.place, off_by=gap_amount(check),
             places=[_place(f, st.place) for f in findings[:MAX_PLACES]],
             totals=_totals(st, check) if check.problems else [], account_end=st.account_no[-4:],
-            pages_not_told=bool(set(check_pages(ls)) - {f.page_no for f in findings[:MAX_PLACES]})))
+            pages_not_told=bool(set(check_pages(ls)) - {f.page_no for f in findings[:MAX_PLACES]}),
+            lines=lines_off(ls) if len(check.breaks) > MAX_PLACES else [],
+            unread_pages=page_list(sorted(set(check_pages(ls)) - {b.page_no for b in check.breaks}))))
     return out
 
 

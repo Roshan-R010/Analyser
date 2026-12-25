@@ -40,8 +40,9 @@
     {% for p in s.places %}
     <div class="place"><b>{{ p.where }}</b>{% for line in p.lines %}<br>{{ line }}{% endfor %}{% if p.gap %}<br><b>{{ p.gap }}</b>{% endif %}</div>
     {% endfor %}
-    {% if s.more_places %}<div class="place">+{{ s.more_places }} more {{ "place" if s.more_places == 1 else "places" }}, listed below.</div>{% endif %}
-    {% if s.pages_not_told %}<div class="place"><b>{{ s.place|title }}s to check by hand: {{ s.pages }}</b></div>{% endif %}
+    {% if s.more_places %}<div class="place"><b>{{ s.breaks }} entries don't add up in all:</b><br>{{ s.lines|join(" · ") }}</div>{% endif %}
+    {% if s.lines and s.unread_pages %}<div class="place"><b>{{ s.place|title }}s to check by hand: {{ s.unread_pages }}</b></div>{% endif %}
+    {% if s.pages_not_told and not s.lines %}<div class="place"><b>{{ s.place|title }}s to check by hand: {{ s.pages }}</b></div>{% endif %}
     {% if s.places and s.totals %}<div class="place">The statement's printed totals also don't match its entries.</div>
     {% else %}{% for t in s.totals %}<div class="place">{{ t }}</div>{% endfor %}{% endif %}
     {% endfor %}
@@ -103,7 +104,7 @@ Every figure comes from the {{ "Excel file" if s.statement.source == "excel" els
 <h2 class="sec">Where it does not add up</h2>
 {{ block_table(suspicion_page.cols, suspicion_page.blocks) }}
 <p class="note">"Should be" is the balance before the entry plus the entry. "Printed" is what the statement shows.
-{% if r.suspicious|selectattr('place', 'equalto', 'page')|list %}Page numbers are the page of the statement PDF.{% endif %}
+{% if r.suspicious|selectattr('place', 'equalto', 'page')|list %}Page numbers are the page of the statement PDF.{% if r.suspicious|selectattr('lines')|list %} Line 1 is the first entry on that page.{% endif %}{% endif %}
 {% if r.suspicious|selectattr('place', 'equalto', 'row')|list %}Row numbers are the row of the Excel sheet.{% endif %}</p>
 {% endif %}
 

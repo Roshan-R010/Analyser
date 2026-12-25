@@ -140,7 +140,9 @@ def test_every_page_to_check_by_hand_is_listed_including_skipped_rows():
     assert check_pages(ls) == [*range(1, 13), 20]
     assert page_list(check_pages(ls)) == "1-12, 20"
     ls.statement.account_holder = "T"
-    assert "Pages to check by hand: 1-12, 20" in render_html(analyse([ls]))
+    html = render_html(analyse([ls]))
+    assert "Page 1: line 1 · Page 2: line 1" in html and "Page 12: line 1" in html
+    assert "Pages to check by hand: 20" in html, "no entry is off there, but a row could not be read"
 
 
 def test_the_chat_message_says_which_pages_to_check(monkeypatch, tmp_path):

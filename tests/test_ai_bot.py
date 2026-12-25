@@ -107,3 +107,43 @@ def test_the_layout_reader_starts_only_with_a_key(monkeypatch):
 
 def test_policy_explains_ai():
     assert "Claude" in tgbot.PRIVACY
+
+
+def test_the_person_is_told_once_when_claude_is_asked(tmp_path, monkeypatch):
+    """25 Dec 2026: a new layout takes minutes, so it is said, with how long, and only once per statement."""
+    from analyser.layout_ai import _count_call
+
+    class Reader:
+        calls, on_call = 0, None
+
+    reader = Reader()
+
+    def read_file(path, password=None, layout_reader=None):
+        for _ in range(3):
+            _count_call(layout_reader)
+        return service.FileOutcome(service.REJECTED, path.name, service.UNKNOWN_FORMAT_MESSAGE)
+
+    monkeypatch.setattr(tgbot.service, "read_file", read_file)
+    c = PayChat(tmp_path, user_id=OWNER)
+    c.app.bot_data["layout_reader"] = reader
+    for name in ("a.pdf", "b.pdf"):
+        f = tmp_path / name
+        f.write_bytes(b"%PDF-1.4")
+        c.send_pdf(f)
+    assert c.said.count(tgbot.NEW_FORMAT) == 2 and reader.calls == 6 and reader.on_call is None
+    assert "2 min" in tgbot.NEW_FORMAT and "Claude" not in tgbot.NEW_FORMAT
+    tgbot.end_session(c.context)
+
+
+def test_a_message_that_cannot_be_sent_never_stops_the_reading():
+    from analyser.layout_ai import _count_call
+
+    class Reader:
+        calls = 0
+
+        def on_call(self):
+            raise RuntimeError("the chat is gone")
+
+    reader = Reader()
+    _count_call(reader)
+    assert reader.calls == 1

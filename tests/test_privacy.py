@@ -49,7 +49,7 @@ def test_policy_only_on_request_before_payment(tmp_path, monkeypatch):
     c.run(tgbot.start)
     assert c.said[0] == tgbot.HELP
     assert all("unlocked PDF" not in m and "developer" not in m for m in c.said)
-    assert any(b.text == tgbot.MENU_PRIVACY for row in c.markups[0].keyboard for b in row)
+    assert all(b.text != tgbot.MENU_PRIVACY for row in c.markups[0].keyboard for b in row)  # off the menu for now
     c.run(tgbot.on_menu, text=tgbot.MENU_PRIVACY)
     assert c.said[-1] == tgbot.PRIVACY
 

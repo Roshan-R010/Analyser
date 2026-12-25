@@ -427,6 +427,7 @@ def repair(path, password, loaded: LoadedStatement, reader, geometries: list[Pag
     result.loaded = LoadedStatement(statement=new, check=new_check, file_name=loaded.file_name,
                                     first_page_png=loaded.first_page_png, second_reading=loaded.second_reading,
                                     new_layout=loaded.new_layout, suggested_profile=loaded.suggested_profile,
-                                    header=loaded.header, reader_options=opt)
+                                    header=loaded.header, reader_options=opt,
+                                    own_numbers=loaded.own_numbers if new_check.breaks else None)
     log.info("Repair kept: %s of %s places fixed", len(result.fixed), len(spots))
     return result

@@ -351,6 +351,15 @@ def number_lines(text: str) -> str:
     return "\n".join(f"{n}| {line}" for n, line in enumerate(text.splitlines(), 1))
 
 
+def _count_call(reader) -> None:
+    reader.calls += 1
+    if getattr(reader, "on_call", None):
+        try:
+            reader.on_call()
+        except Exception:  # noqa: BLE001 - a message that could not be sent must never stop the reading
+            pass
+
+
 class LayoutReader:
     """One call to Claude per new layout, with the page hidden first (hide_private). An answer is
     remembered by the page's text, so the same statement sent again is not paid for twice. Any failure
@@ -364,6 +373,7 @@ class LayoutReader:
         self.client = client
         self.model = model
         self.calls = 0
+        self.on_call = None  # called before each question to Claude: the bot then says that it takes longer
         self.tokens_in = self.tokens_out = 0  # all calls so far: what Claude has cost
         self._seen: dict[str, LayoutHint | None] = {}
 
@@ -381,7 +391,7 @@ class LayoutReader:
         return replace(hint, holder=holder_at(text, hint.holder_line, hint.holder_cells))
 
     def _ask(self, text: str) -> LayoutHint | None:
-        self.calls += 1
+        _count_call(self)
         try:
             response = self.client.beta.messages.create(
                 model=self.model,
@@ -511,7 +521,7 @@ def _repair_reader_ask(self, text: str) -> dict | None:
     key = "repair:" + hashlib.sha256(text.encode()).hexdigest()
     if key in self._seen:
         return self._seen[key]
-    self.calls += 1
+    _count_call(self)
     try:
         response = self.client.beta.messages.create(
             model=self.model,
@@ -593,7 +603,7 @@ def _opening_reader_ask(self, hidden: str, tried: list[tuple[int, int]]) -> list
     key = "opening:" + hashlib.sha256(text.encode()).hexdigest()
     if key in self._seen:
         return self._seen[key]
-    self.calls += 1
+    _count_call(self)
     try:
         response = self.client.beta.messages.create(
             model=self.model,

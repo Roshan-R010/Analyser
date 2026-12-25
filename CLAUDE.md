@@ -57,6 +57,10 @@ statement or password that isn't here. More skips mean private files are missing
      printed words, never changes a number. For a new bank at least 95% of the entries must already add up.
 3. `verify.py` decides. Known bank: adds up = OK; the bank's own numbers don't = SUSPICIOUS; our reader missed
    something, or only the opening balance differs = "please check" (never SUSPICIOUS, never "our mistake").
+   Whose mistake it is: `engine.whose_mistake` (`selffix.nothing_left`). SUSPICIOUS only when every printed figure was
+   read and is in its place, and then always, however many entries are off, and never sent to Claude. In doubt it is
+   ours: "please check" for a few, else refused and sent to the owner. Measure any change to it both ways:
+   `out/selffix/blame.py` (good statements misread by us: 0 blamed) and `out/selffix/edited.py` (changed numbers: all found).
    Unknown bank: used when every balance adds up, or with "please check" for a few places; else refused and
    the PDF goes to the owner.
 

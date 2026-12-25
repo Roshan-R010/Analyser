@@ -19,6 +19,7 @@ from analyser.detect import UNKNOWN, detect_bank, header_text
 from analyser.model import Statement
 from analyser.profiles import load_profiles
 from analyser.readers.generic import ReaderOptions, read_statement
+from analyser.readers.layout import page_geometry
 from analyser.readers.parallel import page_layouts
 from analyser.unlock import StatementError, open_statement
 from analyser.verify import VerifyResult, printed_checks, settle_opening, verify
@@ -40,6 +41,9 @@ class LoadedStatement:
     suggested_profile: dict = field(default_factory=dict, repr=False)  # for the developer to check and save
     header: str = field(default="", repr=False)  # page 1's text above the table (new layouts: to build a profile)
     reader_options: object = field(default=None, repr=False)  # the ReaderOptions it was read with (for 2c)
+    # Entries are off: True = every printed figure was read and is in its place, so the statement itself is wrong;
+    # False = we may have misread it, so it is never called suspicious; None = not looked at (see whose_mistake)
+    own_numbers: bool | None = None
 
     @property
     def supported(self) -> bool:
@@ -56,14 +60,19 @@ class LoadedStatement:
             return True
         if st.bank == UNKNOWN or not st.transactions or st.opening_balance is None:
             return False
+        if self.own_numbers:  # the bank's or an editor's mistakes: always reported, however many (the owner, 25 Dec 2026)
+            return True
         return len(c.breaks) <= max(MAX_SUSPECT_BREAKS, c.rows_checked // 5)
 
     @property
     def reader_gap(self) -> bool:
         """Readable, but it does not add up and the reader itself missed something (an amount it could not
         place, a row it could not read): the gap is ours to look at, not a finding about the statement."""
-        if self.check.ok or not self.reportable:
+        if self.check.ok or not self.reportable or self.own_numbers:
             return False
+        return self.own_numbers is False or self._missed_something()
+
+    def _missed_something(self) -> bool:
         st = self.statement
         missed = set(st.unplaced) | {int(m.group(1)) for w in st.warnings
                                      if re.search(r"skipped|unreadable|no amount", w)
@@ -82,6 +91,20 @@ class LoadedStatement:
     @property
     def suspicious(self) -> bool:
         return self.reportable and not self.check.ok and not self.reader_gap and not self.opening_unclear
+
+
+def whose_mistake(loaded: LoadedStatement, geometries) -> None:
+    """Entries are off: is it the statement, or our reading? Sets own_numbers. When in doubt it is ours: a lender must
+    never be told that a genuine statement is suspicious because of our mistake."""
+    if loaded.check.ok or not loaded.check.breaks or loaded.statement.bank == UNKNOWN:
+        return
+    from analyser.selffix import lay_out, nothing_left
+    try:
+        sheet = lay_out(geometries, loaded.reader_options)
+        loaded.own_numbers = (not loaded._missed_something()
+                              and nothing_left(sheet, loaded.statement, loaded.check, sheet.pages, {}))
+    except Exception:  # noqa: BLE001 - it could not be shown that the statement is wrong
+        loaded.own_numbers = False
 
 
 def balances_out_of_step(st, check) -> set[int]:
@@ -236,6 +259,13 @@ def load_statement(path: str | Path, password: str | None = None, statement_no: 
         check = settle_opening(st, check)
         details = read_details(header_text(pdf.pages[0].extract_text() or ""), raw)
         picture = _page_png(pdf.pages[0]) if with_picture else b""
+        used = replace(options, **{setting: value for name, setting, value in (*SECOND_METHODS, *ALONE_METHODS)
+                                   if name in how.split(", ")}) if how else options
+        loaded = LoadedStatement(statement=st, check=check, file_name=Path(path).name, first_page_png=picture,
+                                 second_reading=how, reader_options=used)
+        if check.breaks and bank != UNKNOWN:
+            whose_mistake(loaded, layouts.get(key_of(used))
+                          or [page_geometry(page, used.y_tolerance, used.use_text_flow) for page in pdf.pages])
     st.account_holder = details.holder
     st.account_no = details.account_no
     st.overdraft = details.overdraft
@@ -244,7 +274,4 @@ def load_statement(path: str | Path, password: str | None = None, statement_no: 
     st.period_to = details.period_to or st.period_to
     if st.merged_sections > 1:
         st.period_from, st.period_to = covering_period(st.period_from, st.period_to, st.transactions)
-    used = replace(options, **{setting: value for name, setting, value in (*SECOND_METHODS, *ALONE_METHODS)
-                               if name in how.split(", ")}) if how else options
-    return LoadedStatement(statement=st, check=check, file_name=Path(path).name, first_page_png=picture,
-                           second_reading=how, reader_options=used)
+    return loaded

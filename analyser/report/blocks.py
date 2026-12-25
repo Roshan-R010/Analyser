@@ -119,7 +119,7 @@ def suspicion_page(report) -> dict:
                 cell(inr2(f.previous), cls="n"), cell(amount, cls="n"), cell(inr2(f.expected), cls="n"),
                 cell(inr2(f.printed) if f.printed is not None else "none printed", cls="n amt"),
                 cell(inr2(f.difference) if f.difference is not None else "–", cls="n warn")]})
-        more = f"+{s.more} more not listed" if s.more else ""
+        more = f"+{s.more} more" if s.more else ""
         title = f"Statement {s.statement_no} · {s.file_name}" if s.file_name else f"Statement {s.statement_no}"
         sub = (_count(s.breaks, "entry", "entries") + " out of " + str(s.rows) + " do not add up"
                + (f", ₹{inr2(s.off_by)} off in all" if s.off_by else "")) if s.breaks \

@@ -26,7 +26,7 @@ def test_welcome_puts_the_menu_under_the_chat(tmp_path):
     m = c.markups[-1]
     assert isinstance(m, ReplyKeyboardMarkup)
     assert menu_texts(m) == [tgbot.MENU_REPORT, tgbot.MENU_CLEAR, tgbot.MENU_PLAN, tgbot.MENU_TEAM,
-                             tgbot.MENU_HELP, tgbot.MENU_TERMS, tgbot.MENU_PRIVACY]
+                             tgbot.MENU_HELP, tgbot.MENU_TERMS]
 
 
 def test_terms_are_optional_and_public_before_payment(tmp_path):

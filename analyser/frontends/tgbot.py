@@ -94,9 +94,9 @@ BUSY = asyncio.Semaphore(1)  # reading and printing are heavy: one at a time, ev
 
 MENU_REPORT, MENU_CLEAR, MENU_PLAN, MENU_HELP = "📄 Make report", "🔄 Start over", "💳 My plan", "❓ Help"
 MENU_TEAM = "👥 Team"
-MENU_PRIVACY = "🔒 Privacy policy"
+MENU_PRIVACY = "🔒 Privacy policy"  # not on the menu for now (25 Dec 2026); a menu already open in a chat still has it
 MENU_TERMS = "📋 Terms"
-MENU = ReplyKeyboardMarkup([[MENU_REPORT, MENU_CLEAR], [MENU_PLAN, MENU_TEAM], [MENU_HELP, MENU_TERMS, MENU_PRIVACY]],
+MENU = ReplyKeyboardMarkup([[MENU_REPORT, MENU_CLEAR], [MENU_PLAN, MENU_TEAM], [MENU_HELP, MENU_TERMS]],
                            resize_keyboard=True,
                            is_persistent=True)  # the buttons that stay under the chat
 AFTER_STATEMENT = InlineKeyboardMarkup([[InlineKeyboardButton(MENU_REPORT, callback_data="report"),
@@ -268,7 +268,9 @@ def end_session(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 # ---------------------------------------------------------------- one message at a time, per person
 
-REPORT_BUSY = "⏳ Your report is being made. Wait for it, then try again."
+REPORT_BUSY = "⏳ Your report is being made.\nWait for it, then try again."
+# Measured on 55 test statements on 25 Dec 2026: 97 seconds on average, the longest over 4 minutes
+NEW_FORMAT = "🔍 New format!\nI'm learning how this statement is laid out.\nUsually takes about 2 min."
 
 
 async def _say_busy(update: Update) -> None:
@@ -296,7 +298,7 @@ def in_turn(handler):
             return
         if lock.locked() and doc:  # a second file sent with the first: say so now, not after minutes of silence
             context.user_data.setdefault("announced", set()).add(id(doc))
-            await update.message.reply_text(f"Queued {doc.file_name or 'your statement'}. I'll read it after the current one.")
+            await update.message.reply_text(f"📥 Queued {doc.file_name or 'your statement'}\nI'll read it after this one.")
         async with lock:
             await handler(update, context)
     wrapped.__name__ = wrapped.__qualname__ = handler.__name__
@@ -403,7 +405,7 @@ async def _with_progress(update: Update, doing: str, work):
             await asyncio.sleep(PROGRESS_EVERY)
             minutes += PROGRESS_EVERY / 60
             try:
-                await update.effective_message.reply_text(f"Still {doing}… {max(1, round(minutes))} min so far.")
+                await update.effective_message.reply_text(f"⏳ Still {doing}…\n{max(1, round(minutes))} min so far.")
                 await update.effective_chat.send_action(ChatAction.TYPING)
             except (TimedOut, NetworkError):  # a lost "please wait" must never stop the real work
                 log.warning("progress message to %s not delivered", update.effective_user.id)
@@ -909,7 +911,7 @@ async def report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             + ("Pick a plan to keep going: it starts now with fresh reports." if can_buy else ""),
             reply_markup=plan_buttons(can_buy, extra_for(user_id, data, acc)) if can_buy else None)
         return
-    await update.effective_message.reply_text(f"Making the report from {len(s.files)} statement(s). Takes 1–2 min.")
+    await update.effective_message.reply_text(f"📊 Making your report from {len(s.files)} statement{'s' if len(s.files) > 1 else ''}\nUsually takes 1 to 2 min.")
     await update.effective_chat.send_action(ChatAction.UPLOAD_DOCUMENT)
     out = s.folder / "report.pdf"
     delivered = False
@@ -963,6 +965,24 @@ def _layout_reader_for(user_id: int, context: ContextTypes.DEFAULT_TYPE):
     return reader
 
 
+def _say_new_format(update: Update, loop):
+    """What the reader calls, from its own thread, when it asks Claude: the person is told once per statement."""
+    told = False
+
+    async def say():
+        try:
+            await update.effective_message.reply_text(NEW_FORMAT)
+        except (TimedOut, NetworkError):
+            log.warning("new-format message to %s not delivered", update.effective_user.id)
+
+    def on_call():
+        nonlocal told
+        if not told:
+            told = True
+            asyncio.run_coroutine_threadsafe(say(), loop)
+    return on_call
+
+
 async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, password: str | None,
                 remembered: bool = False) -> None:
     s = session_of(context)
@@ -974,9 +994,11 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
             if reader is None:
                 return await asyncio.to_thread(service.read_file, path, password)
             before = reader.calls  # one statement at a time (BUSY), so the difference is this one's
+            reader.on_call = _say_new_format(update, asyncio.get_running_loop())
             try:
                 return await asyncio.to_thread(service.read_file, path, password, layout_reader=reader)
             finally:
+                reader.on_call = None
                 accounts: Accounts | None = context.application.bot_data.get("accounts")
                 if reader.calls > before and accounts is not None:
                     accounts.record_ai_read(user_id, now())
@@ -1016,7 +1038,7 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
                 if sent else f"✕ {name}\n{outcome.message}")
     if s.waiting is None and s.queue:  # this one is settled: on to the next file that arrived meanwhile
         nxt = s.queue.pop(0)
-        await update.effective_message.reply_text(f"Reading {s.shown(nxt.name)}…")
+        await update.effective_message.reply_text(f"📄 Reading {s.shown(nxt.name)}…")
         await _read(update, context, nxt, s.password, remembered=s.password is not None)
 
 
@@ -1257,12 +1279,12 @@ async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await (await doc.get_file()).download_to_drive(path)
         s.queue.append(path)
         if not announced:
-            await update.message.reply_text(f"Queued {s.shown(path.name)}. "
+            await update.message.reply_text(f"📥 Queued {s.shown(path.name)}\n"
                                             f"I'll read it after the password for {s.shown(s.waiting.name)}.")
         return
     await (await doc.get_file()).download_to_drive(path)
     # Reading a long statement takes minutes and "typing…" fades after 5 s: say so, or it looks like no reply
-    await update.message.reply_text(f"Got {s.shown(path.name)}. Reading it now (a long one takes 1–3 min).")
+    await update.message.reply_text(f"📄 Got {s.shown(path.name)}\nReading it now. A long one takes 1 to 3 min.")
     await _read(update, context, path, s.password, remembered=s.password is not None)
 
 
@@ -1344,7 +1366,7 @@ def build_app(token: str, allowed_ids: set[int], accounts: Accounts | None = Non
     app.add_handler(CommandHandler("leave", leave_cmd))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.Document.ALL, on_document))
-    app.add_handler(MessageHandler(filters.Text([button.text for row in MENU.keyboard for button in row]), on_menu))
+    app.add_handler(MessageHandler(filters.Text([MENU_PRIVACY, *[button.text for row in MENU.keyboard for button in row]]), on_menu))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))  # after the menu: passwords
     app.add_error_handler(on_error)
     return app

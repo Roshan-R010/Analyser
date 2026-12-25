@@ -118,8 +118,8 @@ def test_an_album_sent_at_once_is_all_kept_with_one_note_per_file(tmp_path, monk
         await asyncio.gather(*(tgbot.on_document(c._update(document=doc_for(b"pw", f"{n}.pdf")), c.context)
                                for n in ("a", "b", "c")))
     asyncio.run(album())
-    notes = [m for m in c.said if m.startswith("Queued")]
-    assert sorted(m.split()[1].rstrip(".") for m in notes) == ["b.pdf", "c.pdf"], c.said
+    notes = [m for m in c.said if "Queued" in m]
+    assert sorted(m.split()[2] for m in notes) == ["b.pdf", "c.pdf"], c.said
     c.run(tgbot.on_text, text="pw")
     assert len(c.user_data["session"].files) == 3
     tgbot.end_session(c.context)

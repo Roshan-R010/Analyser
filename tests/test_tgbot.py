@@ -245,7 +245,7 @@ def test_a_slow_statement_gets_still_reading_messages(tmp_path, monkeypatch):
     f.write_bytes(b"%PDF-1.4")
     c.send_pdf(f)
     assert "Reading it now" in c.said[0]
-    still = [s for s in c.said if s.startswith("Still reading")]
+    still = [s for s in c.said if "Still reading" in s]
     assert still and "1 min" in still[0], c.said
     assert "format does not exist" in c.said[-1]
     tgbot.end_session(c.context)
@@ -290,10 +290,10 @@ def test_one_persons_messages_are_still_handled_in_order(tmp_path, monkeypatch):
     asyncio.run(two_at_once())
     (s1, e1), (s2, e2) = sorted(spans)
     assert e1 <= s2, "the second statement started before the first was done"
-    got = [i for i, t in enumerate(c.said) if t.startswith("Got ")]
+    got = [i for i, t in enumerate(c.said) if "Got " in t]
     done = [i for i, t in enumerate(c.said) if t.startswith("✕")]
     assert got[0] < done[0] < got[1], f"messages mixed up: {c.said}"
-    assert any(t.startswith("Queued b.pdf") for t in c.said[:done[0]]), "the second file was not acknowledged at once"
+    assert any("Queued b.pdf" in t for t in c.said[:done[0]]), "the second file was not acknowledged at once"
     tgbot.end_session(c.context)
 
 

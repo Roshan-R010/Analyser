@@ -54,10 +54,22 @@ def test_page_one_says_the_same_words():
         assert words in note
 
 
-def test_only_three_places_are_listed():
+def test_two_places_are_explained_and_the_rest_only_by_page_and_line():
+    """The owner, 25 Dec 2026: with several, only the pages and lines, and one or two explained."""
     rows = [("0", "10", str(1000 + 25 * (i + 1))) for i in range(5)] + [("0", "10", str(1125 + 10 * i)) for i in range(1, 60)]
     text = plain(statement(rows))
-    assert text.count("They had") == 3 and "+2 more places, listed in the report" in text
+    assert text.count("They had") == 2 and "5 entries don't add up in all:\nPage 1: lines 1-5" in text
+    note = box(statement(rows))
+    assert note.count("They had") == 2 and "Page 1: lines 1-5" in note
+
+
+def test_a_long_list_of_pages_is_cut_in_the_message_but_not_in_the_report():
+    rows = [("0", "10", str(1000 + 25 * (i + 1))) for i in range(14)]
+    ls = statement(rows, pages=list(range(1, 15)))
+    ls.own_numbers = True
+    text = plain(ls)
+    assert "Page 10: line 1\n+4 more pages, listed in the report" in text and "Page 11" not in text
+    assert "Page 14: line 1" in box(ls)
 
 
 def test_only_the_printed_totals_are_wrong():

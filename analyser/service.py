@@ -62,7 +62,8 @@ def read_file(path: str | Path, password: str | None = None, layout_reader=None)
     if is_excel(path):
         return _read_excel(Path(path), password, layout_reader)
     outcome = _opening_looked_up(Path(path), password, _read_known(Path(path), password), layout_reader)
-    if outcome.status in (CHECK, SUSPICIOUS, REJECTED) and layout_reader is not None and outcome.loaded is not None:
+    if (outcome.status in (CHECK, SUSPICIOUS, REJECTED) and layout_reader is not None and outcome.loaded is not None
+            and not outcome.loaded.own_numbers):  # the statement's own mistakes are nobody's to repair
         outcome = _repaired_known(Path(path), password, outcome, layout_reader)
     if outcome.status != REJECTED:
         return outcome
