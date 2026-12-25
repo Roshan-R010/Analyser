@@ -1,0 +1,25 @@
+def fix(pages):
+    out = []
+    for p in pages:
+        ws = p["words"]
+        line_tops = sorted(set(w["top"] for w in ws if w["row"] is not None))
+        gaps = [b - a for a, b in zip(line_tops, line_tops[1:]) if b - a > 0]
+        pitch = min(gaps) if gaps else 10.5
+        for r in p["rows"]:
+            rw = sorted([w for w in ws if w["row"] == r["id"]], key=lambda w: w["top"])
+            figs = [w for w in rw if any(c.isdigit() for c in w["text"])]
+            if not figs:
+                continue
+            last = max(w["top"] for w in figs)
+            tl = sorted(set(w["top"] for w in rw))
+            cut = None
+            for a, b in zip(tl, tl[1:]):
+                if b > last and b - a > 1.2 * pitch:
+                    cut = b
+                    break
+            if cut is None:
+                continue
+            block = [w for w in rw if w["top"] >= cut]
+            if block and not any(any(c.isdigit() for c in w["text"]) for w in block):
+                out.append({"words": [w["id"] for w in block], "row": None})
+    return out

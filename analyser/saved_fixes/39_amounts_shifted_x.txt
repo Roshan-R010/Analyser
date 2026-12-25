@@ -1,0 +1,23 @@
+def cells(pages):
+    cr = []
+    db = []
+    for p in pages:
+        for w in p["words"]:
+            if w["value"] is None:
+                continue
+            if w["column"] == "credit":
+                cr.append(w["x1"])
+            elif w["column"] == "debit":
+                db.append(w["x1"])
+    if not cr or not db:
+        return []
+    cr.sort()
+    db.sort()
+    edge = (cr[len(cr) // 2] + db[len(db) // 2]) / 2
+    out = []
+    for p in pages:
+        for w in p["words"]:
+            if (w["column"] == "credit" and w["value"] is not None
+                    and w["row"] is not None and w["x1"] < edge):
+                out.append({"row": w["row"], "debit": {"words": [w["id"]], "value": w["value"]}})
+    return out

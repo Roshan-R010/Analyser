@@ -57,8 +57,8 @@ statement or password that isn't here. More skips mean private files are missing
      printed words, never changes a number. For a new bank at least 95% of the entries must already add up.
    - Self-fix (Claude, last step before the owner; `service.self_fix` → `selffix_run.py`): Claude writes a small function
      that our code runs in a closed box (`selffix.run_code`; seccomp on Linux) and keeps only when the balances follow.
-     Haiku up to Rs 5, then Sonnet up to Rs 35 in total, 5 minutes (`selffix_ask.Purse`). PDFs only. Solved: the owner
-     gets one line, no PDF. Not solved: the PDF as before, with what Claude tried. `SELF_FIX=off` in `.env` stops it.
+     First the codes in `analyser/saved_fixes/` are tried, free (measure: `out/selffix/library.py`). Then Haiku up to Rs 5, then Sonnet up to Rs 35 in total, 5 minutes (`selffix_ask.Purse`). PDFs only. Solved: the owner
+     gets the PDF to cross-check (one line, no PDF, with `SEND_FOR_REVIEW=off`). Not solved: the PDF as before, with what Claude tried. `SELF_FIX=off` in `.env` stops it.
 3. `verify.py` decides. Known bank: adds up = OK; the bank's own numbers don't = SUSPICIOUS; our reader missed
    something, or only the opening balance differs = "please check" (never SUSPICIOUS, never "our mistake").
    Whose mistake it is: `engine.whose_mistake` (`selffix.nothing_left`). SUSPICIOUS only when every printed figure was

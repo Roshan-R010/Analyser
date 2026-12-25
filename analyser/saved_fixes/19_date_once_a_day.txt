@@ -1,0 +1,32 @@
+def cells(pages):
+    def iso(s):
+        d, m, y = s.strip().split('/')
+        return y + '-' + m + '-' + d
+
+    def num(w):
+        if w.get("value") is not None:
+            return w["value"]
+        return float(w["text"].replace(',', '').strip())
+
+    out = []
+    for p in pages:
+        for a in p["words"]:
+            if a["column"] != "value_date" or not a["is_date"] or a["row"] is not None:
+                continue
+            near = [w for w in p["words"] if w["row"] is None and abs(w["top"] - a["top"]) <= 6]
+            amt = next((w for w in near if w["column"] == "amount"), None)
+            drcr = next((w for w in near if w["column"] == "drcr" and w["text"].strip() in ("DR", "CR")), None)
+            bal = next((w for w in near if w["column"] == "balance"), None)
+            if amt is None or drcr is None or bal is None:
+                continue
+            cell = {
+                "row": None,
+                "page": p["page"],
+                "top": a["top"],
+                "date": {"words": [a["id"]], "value": iso(a["text"])},
+                "balance": {"words": [bal["id"]], "value": num(bal)},
+            }
+            side = "debit" if drcr["text"].strip() == "DR" else "credit"
+            cell[side] = {"words": [amt["id"]], "value": num(amt)}
+            out.append(cell)
+    return out

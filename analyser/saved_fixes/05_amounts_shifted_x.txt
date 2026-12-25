@@ -1,0 +1,67 @@
+def cells(pages):
+    def num(t):
+        s = t.strip().replace(",", "").upper()
+        sign = 1
+        if s.endswith("DR"):
+            sign = -1
+        if s.endswith("DR") or s.endswith("CR"):
+            s = s[:-2].strip()
+        if s.startswith("-"):
+            sign = -1
+            s = s[1:]
+        a, dot, b = s.partition(".")
+        if not (dot and a.isdigit() and b.isdigit()):
+            return None
+        return sign * float(s)
+
+    found = []
+    for p in pages:
+        right = [c["x1"] for c in p["columns"] if c["name"] == "balance"]
+        if not right:
+            continue
+        edge = right[0]
+        tops = {r["id"]: r["top"] for r in p["rows"]}
+        rows = {}
+        for w in p["words"]:
+            r = w["row"]
+            if r not in tops or abs(w["top"] - tops[r]) > 4 or num(w["text"]) is None:
+                continue
+            if w["column"] == "outside" and w["x1"] > edge:
+                key = "bal"
+            elif w["column"] == "balance":
+                key = "mid"
+            elif w["column"] in ("debit", "credit"):
+                key = "left"
+            else:
+                continue
+            rows.setdefault(r, {})[key] = w
+        found.extend([(r, rows[r]) for r in sorted(rows)])
+
+    score = {1: 0, -1: 0}
+    for i in range(len(found)):
+        e = found[i][1]
+        if "bal" not in e:
+            continue
+        for j in (i - 1, i + 1):
+            if j < 0 or j >= len(found) or "bal" not in found[j][1]:
+                continue
+            diff = num(e["bal"]["text"]) - num(found[j][1]["bal"]["text"])
+            for key, side in (("left", 1), ("mid", -1)):
+                if key in e:
+                    v = abs(num(e[key]["text"]))
+                    for s in (1, -1):
+                        if abs(diff - s * side * v) < 0.005:
+                            score[s] += 1
+    left, mid = ("credit", "debit") if score[1] >= score[-1] else ("debit", "credit")
+
+    out = []
+    for r, e in found:
+        item = {"row": r}
+        if "bal" in e:
+            item["balance"] = {"words": [e["bal"]["id"]], "value": num(e["bal"]["text"])}
+        if "mid" in e and "left" not in e:
+            item[mid] = {"words": [e["mid"]["id"]], "value": abs(num(e["mid"]["text"]))}
+        elif "left" in e and "mid" not in e:
+            item[left] = {"words": [e["left"]["id"]], "value": abs(num(e["left"]["text"]))}
+        out.append(item)
+    return out

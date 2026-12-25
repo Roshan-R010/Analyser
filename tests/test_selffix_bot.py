@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -46,7 +47,8 @@ class Reader(CountingReader):
 
 
 @pytest.fixture(autouse=True)
-def nothing_remembered(monkeypatch):
+def nothing_remembered(monkeypatch, tmp_path_factory):
+    monkeypatch.setattr(selffix_run, "SAVED", tmp_path_factory.mktemp("saved"))
     monkeypatch.setattr(selffix_run, "_seen", {})
     monkeypatch.delenv("SELF_FIX", raising=False)
 
@@ -65,6 +67,7 @@ def figures(outcome):
     return [(t.date, t.credit - t.debit, t.balance) for t in outcome.loaded.statement.transactions]
 
 
+REAL_SAVED = selffix_run.SAVED
 REAL = [(d, a, b) for d, _, a, b, _ in entries()]
 
 
@@ -95,6 +98,38 @@ def test_the_same_file_again_is_not_paid_for_twice(tmp_path, fixes_off):
     n = len(bad.asked)
     assert not fixed(other, bad)[1].ok or len(bad.asked) == n
     assert len(bad.asked) == n
+
+
+def test_a_saved_fix_is_tried_first_and_claude_is_not_asked(tmp_path, fixes_off):
+    (selffix_run.SAVED / "01_broken.txt").write_text("def fix(pages):\n    return pages[99]\n", "utf-8")
+    (selffix_run.SAVED / "02_no_help.txt").write_text("def fix(pages):\n    return []\n", "utf-8")
+    (selffix_run.SAVED / "03_cut.txt").write_text(JOIN, "utf-8")
+    api = Api()
+    _, got = fixed(build(tmp_path / "s.pdf", cut=True), api)
+    assert got.status == service.OK and figures(got) == REAL and not api.asked and "03_cut" in got.self_fixed
+
+
+def test_the_real_saved_fixes_solve_a_statement_nobody_wrote_them_for(tmp_path, fixes_off, monkeypatch):
+    monkeypatch.setattr(selffix_run, "SAVED", REAL_SAVED)
+    api = Api()
+    _, got = fixed(build(tmp_path / "s.pdf", cut=False, shifts=(3, 8, 9, 14)), api)
+    assert got.status == service.OK and figures(got) == REAL and not api.asked
+
+
+def test_saved_fixes_that_do_not_help_leave_it_to_claude(tmp_path, fixes_off):
+    (selffix_run.SAVED / "01_no_help.txt").write_text("def fix(pages):\n    return []\n", "utf-8")
+    api = Api(JOIN)
+    assert fixed(build(tmp_path / "s.pdf", cut=True), api)[1].status == service.OK and api.asked
+
+
+def test_the_saved_fixes_are_allowed_code_with_nothing_of_a_statement_in_them():
+    files = sorted(REAL_SAVED.glob("*.txt"))
+    assert len(files) >= 40
+    for f in files:
+        code = f.read_text("utf-8")
+        for name in selffix._functions(code):
+            selffix.check_code(code, name)
+        assert not re.search(r"\d{5,}|\d,\d{3}|\.pdf|[A-Z]{4}0", code.replace("100000", "")), f.name
 
 
 def test_no_network_is_tried_again_and_not_remembered(tmp_path, fixes_off):
@@ -134,7 +169,7 @@ def test_it_can_be_switched_off(tmp_path, monkeypatch):
 
 def test_nothing_private_is_sent(tmp_path, fixes_off):
     api = Api()
-    first, _ = fixed(build(tmp_path / "s.pdf", cut=True), api)
+    fixed(build(tmp_path / "s.pdf", cut=True), api)
     sent = " ".join(api.sent)
     from analyser.fmt import inr
     for d, text, amount, balance, _ in entries():
@@ -160,17 +195,24 @@ def in_chat(tmp_path, monkeypatch, after):
     return c
 
 
-def test_solved_the_customer_gets_it_and_the_owner_only_a_line(tmp_path, monkeypatch):
+@pytest.mark.parametrize("review", ["", "off"])
+def test_solved_the_customer_gets_it_and_the_owner_can_cross_check(tmp_path, monkeypatch, review):
     from test_ai_bot import D1
     from test_ai_bot import build as made
 
     def after(path, outcome):
         return service.FileOutcome(service.OK, path.name, "every balance adds up", made([(D1, "500", "CASH DEPOSIT")]),
                                    self_fixed="amounts a line lower")
+    monkeypatch.setenv("SEND_FOR_REVIEW", review)
     c = in_chat(tmp_path, monkeypatch, after)
     assert c.said[-1].startswith("✓ odd.pdf") and any("New format" in s for s in c.said)
-    assert len(c.user_data["session"].files) == 1 and not c.sent_docs
-    chat, text, _ = c.pushed[-1]
+    assert len(c.user_data["session"].files) == 1
+    if review == "off":  # later, when the owner no longer cross-checks: one line, no statement
+        assert not c.sent_docs
+        chat, text, _ = c.pushed[-1]
+    else:
+        (chat, _, _, text), = c.sent_docs
+        assert "cross-check" in text and "/sendreport" not in text
     assert chat == OWNER and "amounts a line lower" in text and str(ME) in text
     assert c.accounts.ai_reads(ME, tgbot.now()) == 1
 

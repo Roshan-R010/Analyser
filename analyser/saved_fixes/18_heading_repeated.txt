@@ -1,0 +1,19 @@
+def fix(pages):
+    out = []
+    for p in pages:
+        tops = {r["id"]: r["top"] for r in p["rows"]}
+        ids = []
+        for w in p["words"]:
+            if w["row"] is None:
+                continue
+            if any(ch.isdigit() for ch in w["text"]):
+                continue
+            if w["column"] not in ("date", "debit", "credit", "balance", "amount"):
+                continue
+            top = tops.get(w["row"])
+            if top is not None and abs(w["top"] - top) < 1.0:
+                continue
+            ids.append(w["id"])
+        if ids:
+            out.append({"words": ids, "row": None})
+    return out

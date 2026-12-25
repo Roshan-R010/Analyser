@@ -1,0 +1,26 @@
+def cells(pages):
+    out = []
+    for p in pages:
+        for d in p["words"]:
+            if not (d["is_date"] and d["column"] == "other" and d["row"] is None):
+                continue
+            line = [w for w in p["words"] if abs(w["top"] - d["top"]) < 1.0]
+
+            def fig(col):
+                ws = [w for w in line if w["column"] == col]
+                return ws[0] if ws else None
+
+            day, mon, yr = d["text"].split("/")
+            cell = {"row": None, "page": p["page"], "top": d["top"],
+                    "date": {"words": [d["id"]], "value": yr + "-" + mon + "-" + day}}
+            dr = fig("debit")
+            cr = fig("credit")
+            bal = fig("balance")
+            if dr is not None:
+                cell["debit"] = {"words": [dr["id"]], "value": float(dr["text"].replace(",", ""))}
+            if cr is not None:
+                cell["credit"] = {"words": [cr["id"]], "value": float(cr["text"].replace(",", ""))}
+            if bal is not None:
+                cell["balance"] = {"words": [bal["id"]], "value": float(bal["text"].replace(",", ""))}
+            out.append(cell)
+    return out

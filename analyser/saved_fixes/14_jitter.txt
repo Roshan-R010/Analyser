@@ -1,0 +1,55 @@
+def cells(pages):
+    months = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+              "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+    out = []
+    for p in pages:
+        loose = sorted([w for w in p["words"]
+                        if w["column"] == "date" and w["top"] >= p["start"]],
+                       key=lambda w: w["top"])
+        groups = []
+        for w in loose:
+            if groups and w["top"] - groups[-1][0]["top"] <= 6:
+                groups[-1].append(w)
+            else:
+                groups.append([w])
+        for g in groups:
+            g = sorted(g, key=lambda w: w["x0"])
+            if len(g) != 3:
+                continue
+            day, mon, yr = [w["text"].strip() for w in g]
+            if not (day.isdigit() and yr.isdigit()):
+                continue
+            d = int(day)
+            if mon.isdigit():
+                m = int(mon)
+            else:
+                m = months.get(mon[:3].lower())
+            if m is None:
+                continue
+            y = int(yr)
+            if y < 100:
+                y += 2000
+            value = "%04d-%02d-%02d" % (y, m, d)
+            ids = set([w["row"] for w in g if w["row"] is not None])
+            if len(ids) > 1:
+                continue
+            if ids:
+                out.append({"row": ids.pop(),
+                            "date": {"words": [w["id"] for w in g], "value": value}})
+                continue
+            top = min(w["top"] for w in g)
+            near = [w for w in p["words"]
+                    if w["row"] is None and w["value"] is not None and top - 3 <= w["top"] <= top + 8]
+            deb = [w for w in near if w["column"] == "debit"]
+            cred = [w for w in near if w["column"] == "credit"]
+            bal = [w for w in near if w["column"] == "balance"]
+            cell = {"row": None, "page": p["page"], "top": top,
+                    "date": {"words": [w["id"] for w in g], "value": value}}
+            if deb:
+                cell["debit"] = {"words": [deb[0]["id"]], "value": deb[0]["value"]}
+            if cred:
+                cell["credit"] = {"words": [cred[0]["id"]], "value": cred[0]["value"]}
+            if bal:
+                cell["balance"] = {"words": [bal[0]["id"]], "value": bal[0]["value"]}
+            out.append(cell)
+    return out

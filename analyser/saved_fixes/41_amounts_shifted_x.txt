@@ -1,0 +1,28 @@
+def cells(pages):
+    def num(t):
+        if "." not in t:
+            return None
+        try:
+            return float(t.replace(",", ""))
+        except ValueError:
+            return None
+    out = []
+    for p in pages:
+        for r in p["rows"]:
+            ws = [w for w in p["words"]
+                  if w["row"] == r["id"] and not w["is_date"]
+                  and w["x1"] >= 600 and num(w["text"]) is not None]
+            if not ws:
+                continue
+            cell = {"row": r["id"]}
+            bal = [w for w in ws if w["x1"] >= 715]
+            side = [w for w in ws if w["x1"] < 715]
+            if bal:
+                b = max(bal, key=lambda w: w["x1"])
+                cell["balance"] = {"words": [b["id"]], "value": num(b["text"])}
+            if side:
+                a = max(side, key=lambda w: w["x1"])
+                key = "debit" if a["x1"] < 671 else "credit"
+                cell[key] = {"words": [a["id"]], "value": num(a["text"])}
+            out.append(cell)
+    return out

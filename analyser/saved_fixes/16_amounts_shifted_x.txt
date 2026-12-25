@@ -1,0 +1,26 @@
+def cells(pages):
+    kinds = ["debit", "credit", "balance"]
+    money = [w for p in pages for w in p["words"]
+             if w["column"] in kinds and w["row"] is not None
+             and any(c.isdigit() for c in w["text"])]
+    counts = {}
+    for w in money:
+        e = round(w["x1"])
+        counts[e] = counts.get(e, 0) + 1
+    edges = sorted(sorted(counts, key=lambda e: -counts[e])[:3])
+    rows = {}
+    for w in money:
+        e = min(edges, key=lambda e: abs(e - w["x1"]))
+        rows.setdefault(w["row"], []).append((kinds[edges.index(e)], w))
+    out = []
+    for r, items in rows.items():
+        if len({k for k, _ in items}) != len(items):
+            continue
+        if all(w["column"] == k for k, w in items):
+            continue
+        cell = {"row": r}
+        for k, w in items:
+            v = w["value"] if w["value"] is not None else float(w["text"].replace(",", ""))
+            cell[k] = {"words": [w["id"]], "value": v}
+        out.append(cell)
+    return out

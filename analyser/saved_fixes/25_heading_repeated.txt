@@ -1,0 +1,20 @@
+def cells(pages):
+    out = []
+    for p in pages:
+        ws = p["words"]
+        for w in ws:
+            if w["row"] is not None or w["column"] != "date" or not w["is_date"]:
+                continue
+            t = w["text"]
+            if t.count("/") != 2:
+                continue
+            d, m, y = t.split("/")
+            same = [x for x in ws if x["row"] is None and abs(x["top"] - w["top"]) < 2]
+            e = {"row": None, "page": p["page"], "top": w["top"],
+                 "date": {"words": [w["id"]], "value": "20" + y + "-" + m + "-" + d}}
+            for col in ("debit", "credit", "balance"):
+                cw = [x for x in same if x["column"] == col and x["value"] is not None]
+                if cw:
+                    e[col] = {"words": [x["id"] for x in cw], "value": sum(x["value"] for x in cw)}
+            out.append(e)
+    return out

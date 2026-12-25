@@ -1,0 +1,33 @@
+def cells(pages):
+    def num(t):
+        return float(t.replace(",", ""))
+    dated = []
+    for pi, pg in enumerate(pages):
+        for r in pg["rows"]:
+            for w in pg["words"]:
+                if w["row"] == r["id"] and w["column"] == "date" and w["is_date"]:
+                    dd, mm, yy = w["text"].split("/")
+                    dated.append((pi, r["top"], [w["id"]], yy + "-" + mm + "-" + dd))
+    out = []
+    for pi, pg in enumerate(pages):
+        rowtops = [r["top"] for r in pg["rows"]]
+        rules = sorted(pg["rules"])
+        for k in range(len(rules) - 1):
+            y0, y1 = rules[k], rules[k + 1]
+            if any(y0 < t < y1 for t in rowtops):
+                continue
+            figs = [w for w in pg["words"] if w["row"] is None and y0 < w["top"] < y1
+                    and w["column"] in ("debit", "credit", "balance")
+                    and any(c.isdigit() for c in w["text"])]
+            amt = [w for w in figs if w["column"] in ("debit", "credit")]
+            bal = [w for w in figs if w["column"] == "balance"]
+            prev = [d for d in dated if d[0] < pi or (d[0] == pi and d[1] < y0)]
+            if not amt or not bal or not prev:
+                continue
+            d = prev[-1]
+            a = amt[0]
+            out.append({"row": None, "page": pg["page"], "top": min(w["top"] for w in figs),
+                        "date": {"words": d[2], "value": d[3]},
+                        a["column"]: {"words": [a["id"]], "value": num(a["text"])},
+                        "balance": {"words": [bal[0]["id"]], "value": num(bal[0]["text"])}})
+    return out

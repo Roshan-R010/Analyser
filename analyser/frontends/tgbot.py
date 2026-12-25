@@ -1064,7 +1064,8 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
                 s.password = password  # the next statement of this borrower is probably locked with it too
             s.files.append(outcome)
             if outcome.self_fixed:
-                await _tell_solved(context, user_id, outcome)
+                if not (_for_review(outcome) and await _send_to_developer(update, context, path, password, outcome)):
+                    await _tell_solved(context, user_id, outcome)
             elif getattr(outcome.loaded, "new_layout", "") or outcome.status == service.CHECK or _for_review(outcome):
                 await _send_to_developer(update, context, path, password, outcome)  # so the layout gets fixed
             mark = "⚠" if outcome.status in (service.SUSPICIOUS, service.CHECK) else "✓"
@@ -1083,9 +1084,9 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
 
 def _for_review(outcome: service.FileOutcome) -> bool:
     """While the readers are new, the owner also sees what was marked SUSPICIOUS (is it our reader?) and what
-    step 2c repaired. SEND_FOR_REVIEW=off in .env stops these; statements we cannot read always come."""
+    step 2c or the self-fix put right. SEND_FOR_REVIEW=off in .env stops these; statements we cannot read always come."""
     return (os.environ.get("SEND_FOR_REVIEW", "").strip().lower() != "off"
-            and (outcome.status == service.SUSPICIOUS or outcome.repaired))
+            and (outcome.status == service.SUSPICIOUS or outcome.repaired or bool(outcome.self_fixed)))
 
 
 async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path,
@@ -1094,7 +1095,7 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
     so the password never travels. True when it was delivered."""
     admin = context.application.bot_data.get("admin")
     user_id = update.effective_user.id
-    new_layout = getattr(outcome.loaded, "new_layout", "") if outcome.status == service.OK else ""
+    new_layout = getattr(outcome.loaded, "new_layout", "") if outcome.status == service.OK and not outcome.self_fixed else ""
     wanted = (service.REJECTED, service.UNREADABLE, service.CHECK)
     if not admin or admin == user_id or not (new_layout or outcome.status in wanted or _for_review(outcome)):
         return False
@@ -1119,12 +1120,15 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
                        f"Marked SUSPICIOUS for {user_id}: the report was made. Check it is the statement and not our "
                        f"reader.\n{outcome.message[:300]}"
                        if outcome.status == service.SUSPICIOUS else
+                       f"✓ Solved by Claude's own fix for {user_id}: the report was made, every balance adds up. "
+                       f"Please cross-check it.\n{outcome.self_fixed[:300]}\n{outcome.message[:200]}"
+                       if outcome.self_fixed else
                        f"Misplaced entries repaired for {user_id}: the report was made. The layout needs a look.\n"
                        f"{outcome.message[:300]}"
                        if outcome.repaired else
                        f"Unsupported statement from {user_id}\n{outcome.status}: {outcome.message[:300]}\n"
                        f"When it works, reply /sendreport to this message (or send /notify {user_id} to "
-                       "ask them to send it again).") + (f"\n\nClaude tried:\n{outcome.notes}" if outcome.notes else "") + FORWARD_NOTE
+                       "ask them to send it again).") + (f"\n\nClaude tried:\n{outcome.notes}" if outcome.notes and not outcome.self_fixed else "") + FORWARD_NOTE
             sent = [await context.bot.send_document(chat_id=admin, document=fh, filename=s.shown(path.name),
                                                     caption=caption)]
         if new_layout:

@@ -1,0 +1,34 @@
+def fix(pages):
+    out = []
+    for p in pages:
+        rows = sorted(p["rows"], key=lambda r: r["top"])
+        rules = sorted(p.get("rules", []))
+        wmap = {w["id"]: w for w in p["words"]}
+        prev = {}
+        for a, b in zip(rows, rows[1:]):
+            prev[b["id"]] = a["id"]
+        target = {}
+        for r in rows:
+            if r["id"] not in prev:
+                continue
+            amounts = [w for w in p["words"]
+                       if w["row"] == r["id"] and w["column"] in ("debit", "credit")
+                       and w["value"] is not None]
+            if len(amounts) < 2:
+                continue
+            for w in amounts:
+                if w["top"] < r["top"]:
+                    target[w["id"]] = prev[r["id"]]
+        for w in p["words"]:
+            if w["column"] not in ("debit", "credit") or w["value"] is None or not rules:
+                continue
+            y = min(rules, key=lambda s: abs(s - w["top"]))
+            if abs(y - w["top"]) >= 3:
+                continue
+            above = [r for r in rows if r["top"] < y]
+            if above:
+                target[w["id"]] = above[-1]["id"]
+        for wid, row in target.items():
+            if wmap[wid]["row"] != row:
+                out.append({"words": [wid], "row": row})
+    return out

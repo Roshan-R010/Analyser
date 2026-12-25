@@ -1,0 +1,46 @@
+def fix(pages):
+    def has_digit(ws):
+        return any(any(c.isdigit() for c in w["text"]) for w in ws)
+    def is_bal_only(ws):
+        return all(w["row"] is None and w["column"] == "balance" for w in ws)
+    out = []
+    carried = set()
+    # balance carried to the next page: printed above the page's first row, belongs to the previous page's last row
+    for i, p in enumerate(pages):
+        rows = p.get("rows") or []
+        if i == 0 or not rows or not pages[i - 1].get("rows"):
+            continue
+        last_id = max(pages[i - 1]["rows"], key=lambda r: r["top"])["id"]
+        first_top = min(r["top"] for r in rows)
+        lines = {}
+        for w in p["words"]:
+            lines.setdefault(round(w["top"], 1), []).append(w)
+        cands = [t for t in lines if t < first_top and is_bal_only(lines[t]) and has_digit(lines[t])]
+        if not cands:
+            continue
+        ws = lines[max(cands)]
+        out.append({"words": [w["id"] for w in ws], "row": last_id})
+        carried.add(i - 1)
+    # fallback: only for a page whose last balance is not carried to the next page
+    for i, p in enumerate(pages):
+        rows = p.get("rows") or []
+        if not rows or i in carried:
+            continue
+        tops = sorted(r["top"] for r in rows)
+        gaps = sorted(b - a for a, b in zip(tops, tops[1:])) or [0]
+        pitch = gaps[len(gaps) // 2]
+        last = max(rows, key=lambda r: r["top"])
+        if any(w["row"] == last["id"] and w["column"] == "balance" for w in p["words"]):
+            continue
+        lines = {}
+        for w in p["words"]:
+            lines.setdefault(round(w["top"], 1), []).append(w)
+        for t in sorted(lines):
+            if t <= last["top"] or t - last["top"] > 2 * pitch:
+                continue
+            ws = lines[t]
+            if not is_bal_only(ws) or not has_digit(ws):
+                continue
+            out.append({"words": [w["id"] for w in ws], "row": last["id"]})
+            break
+    return out
