@@ -51,6 +51,7 @@ import sys
 import tempfile
 import time
 import traceback
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from html import escape
 from logging.handlers import RotatingFileHandler
@@ -68,6 +69,7 @@ from analyser.accounts import (DEFAULT_PLAN, PERSON, PERSON_PRICE_INR, PLANS, RE
                                Accounts, Plan, buyable, is_upgrade, plan_of, price_paise)
 from analyser.excel import is_excel
 from analyser.frontends.razorpay import Razorpay, RazorpayError
+from analyser.frontends.turn import shared_turn
 from analyser.report.message import fit
 from analyser.selffix_ask import HAIKU, Purse, price
 from analyser.unlock import save_unlocked
@@ -93,6 +95,14 @@ IST = timezone(timedelta(hours=5, minutes=30))
 AI_DAILY_CAP = 30  # hidden safety ceiling on Claude readings per team (or buyer) a day; owners have no limit
 FIXING = asyncio.Semaphore(1)  # one self-fix at a time, beside BUSY: it mostly waits for Claude, and nobody else should wait for it
 BUSY = asyncio.Semaphore(1)  # reading and printing are heavy: one at a time, everyone else waits their turn
+
+
+@asynccontextmanager
+async def heavy():
+    """Our own queue first, then our turn on the server, which Cloud's worker may be using (HEAVY_LOCK, turn.py)."""
+    async with BUSY, shared_turn(os.environ.get("HEAVY_LOCK", "").strip()):
+        yield
+
 
 MENU_REPORT, MENU_CLEAR, MENU_PLAN, MENU_HELP = "📄 Make report", "🔄 Start over", "💳 My plan", "❓ Help"
 MENU_TEAM = "👥 Team"
@@ -919,7 +929,7 @@ async def report(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     delivered = False
     context.user_data["making_report"] = True
     try:
-        async with BUSY:
+        async with heavy():
             result = await _with_progress(update, "making the report",
                                           asyncio.to_thread(service.make_report, [f.loaded for f in s.files], out))
         delivered = await _send_report(update, result)
@@ -1016,7 +1026,7 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
     user_id = update.effective_user.id
 
     async def read():
-        async with BUSY:  # another person's statement may be ahead in the queue: the messages cover that wait too
+        async with heavy():  # another person's statement may be ahead in the queue: the messages cover that wait too
             reader = _layout_reader_for(user_id, context)
             if reader is None:
                 return await asyncio.to_thread(service.read_file, path, password)
@@ -1239,7 +1249,7 @@ async def sendreport(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
         path = folder / f"statement{file_kind(doc) or '.pdf'}"  # some banks' ".xls" is told by its name
         await (await doc.get_file()).download_to_drive(path)
         reader = context.application.bot_data.get("layout_reader")
-        async with BUSY:
+        async with heavy():
             outcome = await asyncio.to_thread(service.read_file, path, None, layout_reader=reader)
             if not outcome.ok:
                 await reply(f"It still doesn't read ({outcome.status}): {outcome.message[:300]}\n"
