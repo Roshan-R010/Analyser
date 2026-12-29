@@ -87,10 +87,10 @@ def bars_in_out(labels: list[str], credit: list[Decimal], debit: list[Decimal],
     return "".join(out)
 
 
-def line_balance(labels: list[str], values: list[Decimal], width: int = 700, height: int = 200) -> str:
+def line_balance(labels: list[str], values: list[Decimal | None], width: int = 700, height: int = 200) -> str:
     left, right, top, bottom = 52, 14, 14, 28
     pw, ph = width - left - right, height - top - bottom
-    vals = [float(v) for v in values]
+    vals = [float(v) for v in values if v is not None]  # None: no statement, so no point
     vmax = _nice_max(max(vals + [0]))
     vmin = min(0.0, min(vals + [0]))
     if vmin < 0:
@@ -113,6 +113,11 @@ def line_balance(labels: list[str], values: list[Decimal], width: int = 700, hei
                    f'fill="{INK3}">{short_inr(v)}</text>')
     out.append(f'<line x1="{left}" x2="{width - right}" y1="{y(0):.1f}" y2="{y(0):.1f}" stroke="{AXIS}"/>')
     xs = [left + (pad + step * i if n > 1 else pw / 2) for i in range(n)]
+    for x, lab in zip(xs, labels):
+        out.append(f'<text x="{x:.1f}" y="{height - 10}" text-anchor="middle" font-size="9.5" '
+                   f'fill="{INK2}">{escape(lab)}</text>')
+    points = [(x, lab) for x, lab, v in zip(xs, labels, values) if v is not None]
+    xs, labels = [x for x, _ in points], [lab for _, lab in points]
     pts = " ".join(f"{x:.1f},{y(v):.1f}" for x, v in zip(xs, vals))
     if n > 1:
         out.append(f'<polyline points="{pts}" fill="none" stroke="{BLUE}" stroke-width="2" '
@@ -120,8 +125,6 @@ def line_balance(labels: list[str], values: list[Decimal], width: int = 700, hei
     for x, v, lab in zip(xs, vals, labels):
         out.append(f'<circle cx="{x:.1f}" cy="{y(v):.1f}" r="4" fill="{BLUE}" stroke="#fff" stroke-width="2">'
                    f'<title>{escape(lab)}: {short_inr(v)}</title></circle>')
-        out.append(f'<text x="{x:.1f}" y="{height - 10}" text-anchor="middle" font-size="9.5" '
-                   f'fill="{INK2}">{escape(lab)}</text>')
     # Label only the highest and lowest points (selective direct labels)
     if vals:
         for idx in {vals.index(max(vals)), vals.index(min(vals))}:

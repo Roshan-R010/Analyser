@@ -99,7 +99,9 @@ def _squash(name: str) -> str:
     return re.sub(r"[^A-Z0-9]", "", name.upper())
 
 
-def build_loans(transactions: list[Transaction], returns: ReturnsSection) -> list[LenderLoan]:
+def build_loans(transactions: list[Transaction], returns: ReturnsSection, gaps: dict | None = None) -> list[LenderLoan]:
+    """`gaps`: for each statement number, the days of its account that no statement covers (combine.Gap)."""
+    gaps = gaps or {}
     by: dict[str, list[Transaction]] = {}
     for t in transactions:
         if t.lender:
@@ -118,6 +120,9 @@ def build_loans(transactions: list[Transaction], returns: ReturnsSection) -> lis
         missed, split = [], []
         if len(paid_months) >= 2:
             missed = [m for m in _months_between(paid_months[0], paid_months[-1]) if m not in paid_months]
+            # A month we were not given says nothing about a payment
+            unseen = [g for no in {t.statement_no for t in pays} for g in gaps.get(no, [])]
+            missed = [m for m in missed if not any(g.touches(m) for g in unseen)]
         if emi:
             for m in paid_months:
                 in_month = [t.debit for t in pays if _month(t.date) == m]

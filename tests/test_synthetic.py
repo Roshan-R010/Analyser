@@ -14,6 +14,7 @@ import pytest
 from analyser.analysis import analyse
 from analyser.engine import LoadedStatement
 from analyser.model import Statement, Transaction
+from analyser.report.message import report_message
 from analyser.report.render import render_html, summary_json
 from analyser.verify import verify
 
@@ -226,3 +227,68 @@ def test_overdraft_account_is_named_not_flagged():
     assert od[0].level == "info" and "Overdraft" in od[0].text and "80,00,000" in od[0].text
     normal = build_flags([], daily, none, [], [])
     assert any(f.level == "high" and "below zero" in f.text for f in normal)
+
+
+def _month_apart(jump="0", **more):
+    """Loan paid in January to May; the statement of March was not given. `jump`: how the balance moved in March."""
+    def part(months, opening, no, start, end):
+        rows = [(date(2026, m, d), a, w) for m in months for d, a, w in ((3, "30000", "NEFT-SOME BUYER"), (5, "-25000", "NACH-DR-BAJAJ FINANCE LTD-123"))]
+        ls = build(rows, opening=opening, no=no, **more)
+        ls.statement.period_from, ls.statement.period_to = start, end
+        return ls
+    a = part((1, 2), "1000", 1, date(2026, 1, 1), date(2026, 2, 28))
+    b = part((4, 5), str(a.statement.transactions[-1].balance + D(jump)), 2, date(2026, 4, 1), date(2026, 5, 31))
+    return a, b
+
+
+def test_a_month_nobody_gave_us_is_missing_not_a_failed_check():
+    r, html = run(*_month_apart("7500.50"))
+    assert r.all_checks_ok and [g.when for _, g in r.missing] == ["March 2026"]
+    line = "No statement was given for March 2026. The balance went from ₹11,000 to ₹18,500.50 in that time, so some entries are not in this report."
+    assert r.missing_lines == [line]
+    assert "Statement missing: March 2026" in html and line in html and "Check failed" not in html
+    assert ">Verified</div>" not in html, "not simply green either"
+    message = report_message(r)
+    assert line in message and "failed" not in message and "SUSPICIOUS" not in message
+    [loan] = [ln for ln in r.loans if ln.payments]
+    assert loan.months_missed == [], "we never saw March"
+    assert not any("no payment in" in f.text for f in r.flags)
+
+
+def test_a_missing_month_is_left_out_of_the_averages():
+    r, html = run(*_month_apart("7500"))
+    cf = r.cashflow
+    assert [m.label for m in cf.months if m.missing] == ["Mar 2026"]
+    assert (cf.total.credit, cf.monthly_avg.credit, cf.monthly_avg.debit, cf.monthly_avg.cr_entries) == (120000, 30000, 25000, 1)
+    known = [m.avg_balance for m in cf.months if not m.missing]
+    assert cf.total.avg_balance == cf.monthly_avg.avg_balance == sum(known) / 4
+    assert cf.last[3].avg_balance == sum(known[-2:]) / 2
+    assert "no statement given" in html and "per month, without Mar 2026" in html
+
+
+def test_a_month_with_a_statement_but_no_entries_still_counts_in_the_averages():
+    r, html = run(*_month_apart("0"))
+    assert not any(m.missing for m in r.cashflow.months) and r.cashflow.monthly_avg.credit == 24000
+    assert "no statement given" not in html
+
+
+def test_a_month_without_entries_is_not_missing_and_its_loan_payment_was_missed():
+    r, _ = run(*_month_apart("0"))
+    assert r.all_checks_ok and not r.missing
+    [loan] = [ln for ln in r.loans if ln.payments]
+    assert [m.month for m in loan.months_missed] == [3], "the balance proves that nothing was paid"
+
+
+def test_a_jump_where_statements_follow_each_other_still_fails():
+    a, b = _month_apart("7500")
+    a.statement.period_to = date(2026, 3, 31)  # now nothing lies between them
+    r, html = run(a, b)
+    assert not r.all_checks_ok and not r.missing and "Check failed" in html
+
+
+def test_only_the_jump_at_the_gap_is_excused():
+    a, b = _month_apart("7500")
+    c = build([(date(2026, 6, 3), "100", "CASH DEPOSIT")], opening=str(b.statement.transactions[-1].balance + 40), no=3)
+    c.statement.period_from, c.statement.period_to = date(2026, 6, 1), date(2026, 6, 30)
+    r, html = run(a, b, c)
+    assert not r.all_checks_ok and len(r.account_checks[0][1].breaks) == 1 and len(r.missing) == 1 and "Check failed" in html

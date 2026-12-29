@@ -63,8 +63,9 @@ def build_checks(report) -> list[Check]:
         checks.append(Check(f"Statement {st.statement_no} ({st.bank.upper()}): {what}", v.ok,
                             detail + printed))
     for acc, v in report.account_checks:
+        missing = ", ".join(g.when for g in acc.gaps if g.missing)
         checks.append(Check(f"Account ...{acc.account_no[-4:] or '?'}: statements join up", v.ok,
-                            "" if v.ok else _join_detail(v)))
+                            _join_detail(v) if not v.ok else f"not compared across {missing}: no statement was given" if missing else ""))
 
     cf = report.cashflow
     checks.append(_eq("Monthly credits add up to the total", sum((r.credit for r in cf.months), ZERO), credits,

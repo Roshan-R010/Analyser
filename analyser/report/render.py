@@ -181,7 +181,7 @@ def render_html(r: Report, generated: datetime | None = None) -> str:
         bank_name=lambda b: names.get(b, b.upper()), mask=_mask, amounts=_amounts, dates=_dates, months=_months,
         funds_count=sum(1 for b in r.returns.bounces if b.kind == FUNDS),
         chart_bars=charts.bars_in_out(labels, [m.credit for m in cf.months], [m.debit for m in cf.months]),
-        chart_line=charts.line_balance(labels, [m.avg_balance for m in cf.months]),
+        chart_line=charts.line_balance(labels, [None if m.missing else m.avg_balance for m in cf.months]),
         chart_modes_in=charts.mode_bars(r.modes_in, charts.BLUE),
         chart_modes_out=charts.mode_bars(r.modes_out, charts.ORANGE),
     )
@@ -236,7 +236,7 @@ def summary_json(r: Report) -> dict:
         "totals": {"credit": num(cf.total.credit), "debit": num(cf.total.debit),
                    "avg_balance": num(cf.total.avg_balance.quantize(Decimal("0.01")))},
         "months": [{"month": f"{m.month:%Y-%m}", "credit": num(m.credit), "debit": num(m.debit),
-                    "avg_balance": num(m.avg_balance.quantize(Decimal("0.01"))),
+                    "avg_balance": None if m.missing else num(m.avg_balance.quantize(Decimal("0.01"))),
                     "cr_entries": int(m.cr_entries), "dr_entries": int(m.dr_entries), "returns": m.returns}
                    for m in cf.months],
         "bounces": [{"date": num(b.date), "cheque_no": b.cheque_no, "amount": num(b.amount),

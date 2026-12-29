@@ -61,6 +61,10 @@
     {% endfor %}
   </div>
 </div>
+{% elif r.all_checks_ok and r.missing %}
+<div class="verdict warn"><div class="vtitle">Statement missing: {% for _, gap in r.missing %}{{ gap.when }}{% if not loop.last %}, {% endif %}{% endfor %}</div>
+  <div class="vtext">{% for line in r.missing_lines %}<p>{{ line }}</p>{% endfor %}
+    <p>Every balance in the statements that were given adds up.</p></div></div>
 {% elif r.all_checks_ok %}
 <div class="verdict ok"><div class="vtitle">Verified</div>
   <div class="vtext">Every balance and every total in the statement adds up, and every figure in this report was cross-checked.</div></div>

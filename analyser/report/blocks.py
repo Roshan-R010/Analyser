@@ -46,10 +46,17 @@ def cashflow_page(cf) -> dict:
                           cell(inr(r.avg_balance), cls="n neg" if r.avg_balance < 0 else "n"),
                           cell(count(r.cr_entries), cls="n"), cell(count(r.dr_entries), cls="n"), ret]}
 
+    def month(m):
+        if m.missing:
+            return {"cells": [cell(m.label), {**cell("no statement given", cls="muted"), "span": 7}]}
+        return row(m.label, m, returns=m.returns)
+
+    left_out = [m.label for m in cf.months if m.missing]
+    per_month = "the average row is per month" + (f", without {', '.join(left_out)}" if left_out else "")
     blocks = [
         {"title": "Month by month", "subline": _count(len(cf.months), "month"), "right": f"Net ₹{inr(cf.total.net)}",
-         "rows": [row(m.label, m, returns=m.returns) for m in cf.months]},
-        {"title": "Totals and averages", "subline": "whole statement period · the average row is per month", "right": "",
+         "rows": [month(m) for m in cf.months]},
+        {"title": "Totals and averages", "subline": f"whole statement period · {per_month}", "right": "",
          "rows": [row("Total", cf.total, rounded=True), row("Monthly avg", cf.monthly_avg, rounded=True)]},
     ]
     rows = []

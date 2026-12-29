@@ -65,6 +65,8 @@ def _good(r) -> str:
         return "\n".join(escape(f"{s['opening']}\n{CHECK_OPENING}") if "opening" in s else
                          f"Please check {s['place']}{'s' if s['many_pages'] else ''} {s['pages']} "
                          "with the original statement." for s in r.to_check)
+    if r.all_checks_ok and r.missing:
+        return "\n\n".join(["✓ Every balance in these statements adds up.", *(f"⚠️ {escape(line)}" for line in r.missing_lines)])
     return "✓ Every balance adds up." if r.all_checks_ok else "Some checks failed. They are listed in the report."
 
 
