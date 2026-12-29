@@ -1,0 +1,29 @@
+def fix(pages):
+    money = ("debit", "credit", "balance")
+    have = set()
+    for p in pages:
+        for w in p["words"]:
+            if w["row"] is not None and w["value"] is not None and w["column"] in money:
+                have.add(w["row"])
+    out = []
+    taken = {}
+    prev_last = None
+    for p in pages:
+        rows = sorted(p["rows"], key=lambda r: r["top"])
+        for w in sorted(p["words"], key=lambda w: w["top"]):
+            if w["row"] is not None or w["value"] is None or w["column"] not in money:
+                continue
+            if w["top"] <= p["start"]:
+                continue
+            above = [r for r in rows if r["top"] < w["top"]]
+            target = above[-1]["id"] if above else prev_last
+            if target is None or target in have:
+                continue
+            cols = taken.setdefault(target, set())
+            if w["column"] in cols:
+                continue
+            cols.add(w["column"])
+            out.append({"words": [w["id"]], "row": target})
+        if rows:
+            prev_last = rows[-1]["id"]
+    return out

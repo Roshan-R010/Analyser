@@ -1,0 +1,11 @@
+def cells(pages):
+    out = []
+    for p in pages:
+        for r in p["rows"]:
+            ws = [w for w in p["words"] if w["row"] == r["id"]]
+            dr = [w for w in ws if w["column"] == "debit" and w["value"] is not None]
+            marker = [w for w in ws if w["column"] == "credit" and w["text"].strip() == "Dr"]
+            if dr and marker:
+                d = dr[0]
+                out.append({"row": r["id"], "debit": {"words": [d["id"]], "value": d["value"]}})
+    return out

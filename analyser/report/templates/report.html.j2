@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Statement Analysis – {{ r.borrower }}</title>
+<title>Statement Analysis{% if r.borrower %} – {{ r.borrower }}{% endif %}</title>
 <style>{{ css|safe }}</style>
 </head>
 <body>
@@ -27,7 +27,7 @@
 {# ============================================================ SUMMARY (first page, same look as the pages after it) #}
 <section class="summary">
 <div class="pagehead">
-  <div><div class="eyebrow">Bank statement analysis</div><h1>{{ r.borrower }}</h1><div class="muted">{{ accounts_line }}</div></div>
+  <div><div class="eyebrow">Bank statement analysis</div><h1>{{ r.borrower or 'Statement report' }}</h1><div class="muted">{{ accounts_line }}</div></div>
   <div class="period">{{ short_period }}<div class="muted gen">Generated {{ generated }}</div></div>
 </div>
 
@@ -36,14 +36,35 @@
   <div class="vtitle">Suspicious statement</div>
   <div class="vtext">
     {% for s in r.suspicious %}
-    <p><b>Statement {{ s.statement_no }}: the numbers do not add up.</b>
-      {% if not s.breaks %}{% for p in s.problems %}{{ p }}. {% endfor %}{% endif %}</p>
-    {% if s.pages %}<p><b>Pages to check by hand: {{ s.pages }}</b></p>{% endif %}
-    <ul>{% for w in s.what_might_be_wrong %}<li>{{ w }}</li>{% endfor %}</ul>
+    {% if r.statements|length > 1 %}<p class="whose">{{ bank_name(s.bank) }} {{ s.account_end }}</p>{% endif %}
+    {% for p in s.places %}
+    <div class="place"><b>{{ p.where }}</b>{% for line in p.lines %}<br>{{ line }}{% endfor %}{% if p.gap %}<br><b>{{ p.gap }}</b>{% endif %}</div>
     {% endfor %}
-    <p class="muted">The figures in this report are read from the statement as printed. Treat them with care until the original is checked.</p>
+    {% if s.more_places %}<div class="place"><b>{{ s.breaks }} entries don't add up in all:</b><br>{{ s.lines|join(" · ") }}</div>{% endif %}
+    {% if s.lines and s.unread_pages %}<div class="place"><b>{{ s.place|title }}s to check by hand: {{ s.unread_pages }}</b></div>{% endif %}
+    {% if s.pages_not_told and not s.lines %}<div class="place"><b>{{ s.place|title }}s to check by hand: {{ s.pages }}</b></div>{% endif %}
+    {% if s.places and s.totals %}<div class="place">The statement's printed totals also don't match its entries.</div>
+    {% else %}{% for t in s.totals %}<div class="place">{{ t }}</div>{% endfor %}{% endif %}
+    {% endfor %}
+    <div class="place">{{ marked }}<br>{{ fresh_copy }}</div>
   </div>
 </div>
+{% elif r.to_check %}
+<div class="verdict warn">
+  <div class="vtitle">{% for s in r.to_check %}{% if s.opening %}Check the opening balance{% else %}Check {{ s.place }}{{ 's' if s.many_pages }} {{ s.pages }}{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}</div>
+  <div class="vtext">
+    {% for s in r.to_check %}
+    <p>{% if r.statements|length > 1 %}<b>Statement {{ s.statement_no }}:</b> {% endif %}{% if s.opening %}{{ s.opening }} {{ check_opening }} {{ s.rest }}{% else %}{{ s.breaks }} of {{ s.rows }}
+      {{ "entry is" if s.breaks == 1 else "entries are" }} printed in an unusual way and could not be matched to the
+      balance before {{ "it" if s.breaks == 1 else "them" }}{% if s.off_by %} (₹{{ s.off_by|inr2 }}){% endif %}.
+      Compare {{ "it" if s.breaks == 1 else "them" }} with the original statement. Every other balance adds up.{% endif %}</p>
+    {% endfor %}
+  </div>
+</div>
+{% elif r.all_checks_ok and r.missing %}
+<div class="verdict warn"><div class="vtitle">Statement missing: {% for _, gap in r.missing %}{{ gap.when }}{% if not loop.last %}, {% endif %}{% endfor %}</div>
+  <div class="vtext">{% for line in r.missing_lines %}<p>{{ line }}</p>{% endfor %}
+    <p>Every balance in the statements that were given adds up.</p></div></div>
 {% elif r.all_checks_ok %}
 <div class="verdict ok"><div class="vtitle">Verified</div>
   <div class="vtext">Every balance and every total in the statement adds up, and every figure in this report was cross-checked.</div></div>
@@ -64,16 +85,31 @@
   <div><div class="label">Statements</div><div class="mid">{{ r.statements|length }}</div></div>
 </div>
 
+{% for s in r.statements if s.statement.source == "excel" %}
+<p class="note"><b>Statement {{ s.statement.statement_no }} was made from an Excel file, which can be edited.</b>
+Ask for the bank's PDF before relying on it.{% if s.statement.columns_swapped %}
+The file has its debit and credit headings reversed; they were read by the balance, which every entry follows.{% endif %}</p>
+{% endfor %}
 {% for s in r.statements if s.second_reading %}
 <p class="note">Statement {{ s.statement.statement_no }} added up only with a second reading method ({{ s.second_reading }}).
 No figure was changed. Compare names and a few entries with the original.</p>
+{% endfor %}
+{% for s in r.statements if s.statement.repaired_pages %}
+<p class="note">Statement {{ s.statement.statement_no }}: some entries on {{ 'page' if s.statement.repaired_pages|length == 1 else 'pages' }}
+{{ s.statement.repaired_pages|join(', ') }} are printed in an unusual way. They were read again and their balances add up;
+compare them with the original.</p>
+{% endfor %}
+{% for s in r.statements if s.new_layout %}
+<p class="note">Statement {{ s.statement.statement_no }}: New bank layout, {{ 'set up with AI' if s.new_layout == 'claude' else 'read automatically' }}.
+Every figure comes from the {{ "Excel file" if s.statement.source == "excel" else "PDF" }} and every balance adds up; check the name and a few entries.</p>
 {% endfor %}
 
 {% if suspicion_page.blocks %}
 <h2 class="sec">Where it does not add up</h2>
 {{ block_table(suspicion_page.cols, suspicion_page.blocks) }}
 <p class="note">"Should be" is the balance before the entry plus the entry. "Printed" is what the statement shows.
-Page numbers are the page of the statement PDF.</p>
+{% if r.suspicious|selectattr('place', 'equalto', 'page')|list %}Page numbers are the page of the statement PDF.{% if r.suspicious|selectattr('lines')|list %} Line 1 is the first entry on that page.{% endif %}{% endif %}
+{% if r.suspicious|selectattr('place', 'equalto', 'row')|list %}Row numbers are the row of the Excel sheet.{% endif %}</p>
 {% endif %}
 
 <h2 class="sec">Statements</h2>
@@ -89,7 +125,7 @@ Page numbers are the page of the statement PDF.</p>
       <td class="n">{{ st.opening_balance|inr2 }}</td>
       <td class="n">{{ (st.transactions[-1].balance if st.transactions else None)|inr2 }}</td>
       <td class="n">{{ st.transactions|length }}</td>
-      <td class="{{ 'warnword' if st.statement_no in suspect_nos else 'goodword' }}">{{ 'Suspicious' if st.statement_no in suspect_nos else 'Verified' }}</td></tr>
+      <td class="{{ 'warnword' if st.statement_no in suspect_nos or st.statement_no in check_nos else 'goodword' }}">{{ 'Suspicious' if st.statement_no in suspect_nos else 'To check' if st.statement_no in check_nos else 'Verified' }}</td></tr>
   {% endfor %}
   </tbody>
 </table>
@@ -103,12 +139,14 @@ Page numbers are the page of the statement PDF.</p>
 </div>
 {% else %}<p class="muted">Nothing to flag.</p>{% endif %}
 
+<div style="break-inside: avoid">
 <h2 class="sec">Checks</h2>
 <div class="checklist">
   {% for c in r.checks %}
   <div class="chk {{ 'ok' if c.ok else 'bad' }}"><span class="lvl">{{ 'Pass' if c.ok else 'Fail' }}</span>
     <span>{{ c.name }}{% if c.detail %} <span class="muted">· {{ c.detail }}</span>{% endif %}</span></div>
   {% endfor %}
+</div>
 </div>
 </section>
 
@@ -192,8 +230,8 @@ Transfers sent back (NEFT / RTGS / IMPS / UPI returns and reversals) are listed 
 <p class="note"><b>Party totals cover the statement period, not a monthly commitment.</b><br>
 Monthly patterns use actual payment dates. Extra payments stay separate.
 Variable amounts are grouped by party; totals are rounded to the nearest rupee.
-A party is shown when paid 3 or more times in the statement (₹10,000+ in total, or any lender). Payments under ₹9,000 (₹5,000 for lenders) are not listed, but party totals include them. Monthly and weekly patterns appear when the statement is long enough to show them.</p>
-{% else %}<p class="muted">No recurring payments: no party was paid 3 or more times (₹10,000+ in total, or any lender) in this statement.</p>{% endif %}
+A party is shown when paid 3 or more times in the statement (₹5,000+ in total, or any lender). Monthly and weekly patterns appear when the statement is long enough to show them.</p>
+{% else %}<p class="muted">No recurring payments: no party was paid 3 or more times (₹5,000+ in total, or any lender) in this statement.</p>{% endif %}
 </section>
 
 {# ============================================================ LOANS #}

@@ -15,6 +15,32 @@ from analyser.model import Statement, Transaction
 
 
 @dataclass
+class Gap:
+    """Days between two statements of an account that no statement covers."""
+    start: date
+    end: date
+    at: int  # the first entry after it, in the account's transactions
+    before: Decimal | None = None  # the balance on both sides, set when they differ:
+    after: Decimal | None = None   # then there were entries that no one gave us
+
+    @property
+    def missing(self) -> bool:
+        return self.after is not None
+
+    @property
+    def when(self) -> str:
+        """"April 2026", "April 2026 to June 2026", or the days."""
+        if self.start.day == 1 and (self.end + timedelta(days=1)).day == 1:
+            first, last = f"{self.start:%B %Y}", f"{self.end:%B %Y}"
+        else:
+            first, last = (f"{d.day} {d:%b %Y}" for d in (self.start, self.end))
+        return first if first == last else f"{first} to {last}"
+
+    def touches(self, month: date) -> bool:
+        return self.start.replace(day=1) <= month <= self.end
+
+
+@dataclass
 class Account:
     bank: str
     account_no: str
@@ -25,6 +51,7 @@ class Account:
     period_from: date | None = None
     period_to: date | None = None
     notes: list[str] = field(default_factory=list)  # gaps, overlaps, mismatches
+    gaps: list[Gap] = field(default_factory=list)
 
     @property
     def overdraft(self) -> bool:
@@ -65,7 +92,7 @@ def _append(acc: Account, st: Statement) -> None:
     # Transactions of the new statement on days already covered are duplicates
     # if an identical entry (date, amounts, balance) is already there.
     seen = Counter(_key(t) for t in acc.transactions if t.date >= (st.period_from or date.min))
-    dropped = 0
+    dropped, at = 0, len(acc.transactions)
     for t in st.transactions:
         if t.date <= last_date and seen[_key(t)] > 0:
             seen[_key(t)] -= 1
@@ -77,6 +104,7 @@ def _append(acc: Account, st: Statement) -> None:
                          f"{dropped} repeated entries counted once")
     prev_end = acc.period_to
     if prev_end and st.period_from and st.period_from > prev_end + timedelta(days=1):
-        acc.notes.append(f"Gap: no statement covers {prev_end + timedelta(days=1)} "
-                         f"to {st.period_from - timedelta(days=1)}")
+        gap = Gap(prev_end + timedelta(days=1), st.period_from - timedelta(days=1), at)
+        acc.gaps.append(gap)
+        acc.notes.append(f"Gap: no statement covers {gap.when}")
     acc.period_to = max(filter(None, [acc.period_to, st.period_to]), default=None)

@@ -1,0 +1,48 @@
+def cells(pages):
+    out = []
+    cur = None
+
+    def iso(text):
+        d, m, y = text.split("/")
+        return y + "-" + m + "-" + d
+
+    for page in pages:
+        words = page["words"]
+        rows = page["rows"]
+        items = [(r["top"], 0, r) for r in rows]
+        bal_tops = sorted({w["top"] for w in words if w["column"] == "balance" and w["value"] is not None})
+        for t in bal_tops:
+            if not any(abs(r["top"] - t) < 4 for r in rows):
+                items.append((t, 1, None))
+        items.sort(key=lambda x: (x[0], x[1]))
+        for t, kind, r in items:
+            if kind == 0:
+                dates = [w for w in words if w["row"] == r["id"] and w["column"] == "date"]
+                if dates:
+                    cur = (dates[0]["id"], dates[0]["text"])
+                amt = [w for w in words if w["row"] == r["id"] and abs(w["top"] - t) < 4
+                       and w["column"] in ("debit", "credit") and w["value"] is not None]
+                bal = [w for w in words if w["row"] == r["id"] and abs(w["top"] - t) < 4
+                       and w["column"] == "balance" and w["value"] is not None]
+                if amt and bal:
+                    c = {"row": r["id"], "balance": {"words": [bal[0]["id"]], "value": bal[0]["value"]}}
+                    c[amt[0]["column"]] = {"words": [amt[0]["id"]], "value": amt[0]["value"]}
+                    out.append(c)
+            elif cur is not None:
+                amt = [w for w in words if abs(w["top"] - t) < 4
+                       and w["column"] in ("debit", "credit") and w["value"] is not None]
+                bal = [w for w in words if abs(w["top"] - t) < 4
+                       and w["column"] == "balance" and w["value"] is not None]
+                if amt and bal:
+                    c = {"row": None, "page": page["page"], "top": t,
+                         "date": {"words": [cur[0]], "value": iso(cur[1])},
+                         "balance": {"words": [bal[0]["id"]], "value": bal[0]["value"]}}
+                    c[amt[0]["column"]] = {"words": [amt[0]["id"]], "value": amt[0]["value"]}
+                    out.append(c)
+    return out
+
+def meaning(entries, printed):
+    for i, e in enumerate(entries):
+        if e["balance"] is not None and abs(e["balance"] - printed) < 0.005:
+            return {"entry": i, "field": "balance"}
+    return None

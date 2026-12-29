@@ -89,13 +89,14 @@ def test_stranger_is_refused_and_told_their_id():
     c = Chat(user_id=99, allowed=(7,))
     c.run(tgbot.on_text, text="hello")
     c.run(tgbot.start)
-    assert all("private" in s and "99" in s for s in c.said) and len(c.said) == 2
+    assert c.said[1] == tgbot.HELP
+    assert all("private" in s and "99" in s for s in (c.said[0], c.said[-1]))
 
 
 def test_nobody_allowed_until_configured():
     c = Chat(user_id=7, allowed=())
     c.run(tgbot.start)
-    assert "private" in c.said[0]
+    assert "private" in c.said[-1]
 
 
 def test_myid_works_for_anyone():
@@ -140,7 +141,9 @@ def test_statement_then_report_sends_pdf_and_deletes_everything():
     folder = c.user_data["session"].folder
     c.run(tgbot.report)
     assert c.documents and c.documents[0][0] == b"%PDF"
-    assert "Checks:" in c.documents[0][1]["caption"] and "SIRAJ MILK AGENCY" in c.documents[0][1]["caption"]
+    sent = c.documents[0][1]
+    assert sent["caption"].startswith("<b>SIRAJ MILK AGENCY</b>") and "Every balance adds up" in sent["caption"]
+    assert sent["parse_mode"] == "HTML"  # or the customer sees <b> tags
     assert not folder.exists() and "session" not in c.user_data  # statements are gone once the report is sent
 
 
@@ -155,7 +158,7 @@ def test_password_flow_wrong_then_right_and_message_deleted():
     c.run(tgbot.report)
     assert "waiting for the password" in c.said[-1]
     c.run(tgbot.on_text, text="wrong")
-    assert "did not work" in c.said[-1] and c.deleted == ["wrong"]
+    assert "Wrong password" in c.said[-1] and c.deleted == ["wrong"]
     c.run(tgbot.on_text, text=pw)
     assert "✓" in c.said[-1] and c.deleted == ["wrong", pw]
     assert not c.user_data["session"].waiting
@@ -242,7 +245,7 @@ def test_a_slow_statement_gets_still_reading_messages(tmp_path, monkeypatch):
     f.write_bytes(b"%PDF-1.4")
     c.send_pdf(f)
     assert "Reading it now" in c.said[0]
-    still = [s for s in c.said if s.startswith("Still reading")]
+    still = [s for s in c.said if "Still reading" in s]
     assert still and "1 min" in still[0], c.said
     assert "format does not exist" in c.said[-1]
     tgbot.end_session(c.context)
@@ -287,8 +290,64 @@ def test_one_persons_messages_are_still_handled_in_order(tmp_path, monkeypatch):
     asyncio.run(two_at_once())
     (s1, e1), (s2, e2) = sorted(spans)
     assert e1 <= s2, "the second statement started before the first was done"
-    got = [i for i, t in enumerate(c.said) if t.startswith("Got ")]
+    got = [i for i, t in enumerate(c.said) if "Got " in t]
     done = [i for i, t in enumerate(c.said) if t.startswith("✕")]
     assert got[0] < done[0] < got[1], f"messages mixed up: {c.said}"
-    assert any(t.startswith("Queued b.pdf") for t in c.said[:done[0]]), "the second file was not acknowledged at once"
+    assert any("Queued b.pdf" in t for t in c.said[:done[0]]), "the second file was not acknowledged at once"
+    tgbot.end_session(c.context)
+
+
+# ---------------------------------------------------------------- one password for several statements
+
+def locked_reader():
+    """A read_file stand-in: each fake PDF holds the password it needs ("" = none)."""
+    from analyser import service
+
+    def read_file(path, password=None):
+        want = path.read_text() or None
+        if want is None or password == want:
+            return service.FileOutcome(service.OK, path.name, "money in 1,000 · balance ok")
+        if password is None:
+            return service.FileOutcome(service.NEEDS_PASSWORD, path.name, "it is password protected")
+        return service.FileOutcome(service.WRONG_PASSWORD, path.name, "that password did not open it")
+    return read_file
+
+
+def two_locked_statements(tmp_path, monkeypatch, passwords):
+    """name -> a fake PDF locked with that password."""
+    monkeypatch.setattr(tgbot.service, "read_file", locked_reader())
+    files = {}
+    for name, pw in passwords.items():
+        files[name] = tmp_path / f"src_{name}"
+        files[name].write_text(pw or "")
+    return files
+
+
+def test_the_password_is_typed_once_for_statements_that_share_it(tmp_path, monkeypatch):
+    """Both statements of one borrower are usually the same bank's, locked with the same password."""
+    f = two_locked_statements(tmp_path, monkeypatch, {"april.pdf": "same-pw", "may.pdf": "same-pw"})
+    c = Chat()
+    c.send_pdf(f["april.pdf"], name="april.pdf")
+    assert "password" in c.said[-1]
+    c.run(tgbot.on_text, text="same-pw")
+    assert "✓" in c.said[-1]
+    c.send_pdf(f["may.pdf"], name="may.pdf")
+    s = c.user_data["session"]
+    assert "✓" in c.said[-1], f"the second statement was not read: {c.said[-1]}"
+    assert len(s.files) == 2 and not s.waiting
+    assert c.deleted == ["same-pw"], "the password was asked for a second time"
+    tgbot.end_session(c.context)
+
+
+def test_a_statement_with_a_different_password_is_still_asked(tmp_path, monkeypatch):
+    f = two_locked_statements(tmp_path, monkeypatch, {"april.pdf": "same-pw", "hdfc.pdf": "other-pw"})
+    c = Chat()
+    c.send_pdf(f["april.pdf"], name="april.pdf")
+    c.run(tgbot.on_text, text="same-pw")
+    c.send_pdf(f["hdfc.pdf"], name="hdfc.pdf")
+    s = c.user_data["session"]
+    assert "password" in c.said[-1] and s.waiting is not None
+    assert s.tries == 0, "the remembered password must not use up one of the three tries"
+    c.run(tgbot.on_text, text="other-pw")
+    assert "✓" in c.said[-1] and len(s.files) == 2
     tgbot.end_session(c.context)

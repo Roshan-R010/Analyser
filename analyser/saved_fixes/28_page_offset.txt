@@ -1,0 +1,38 @@
+def cells(pages):
+    def amt(w):
+        if w["value"] is not None:
+            return w["value"]
+        return float(w["text"].replace(",", ""))
+
+    def iso(text):
+        d, m, y = text.split("/")
+        return "20" + y + "-" + m + "-" + d
+
+    out = []
+    for p in pages:
+        start = p["start"]
+        ws = [w for w in p["words"] if w["top"] >= start]
+        dated = sorted(
+            [w for w in ws if w["column"] == "outside" and w["is_date"] and w["row"] is None],
+            key=lambda w: w["top"],
+        )
+        for k, d in enumerate(dated):
+            end = dated[k + 1]["top"] - 3 if k + 1 < len(dated) else float("inf")
+            block = [w for w in ws if w["top"] >= d["top"] - 3 and w["top"] < end]
+            cell = {
+                "row": None,
+                "page": p["page"],
+                "top": d["top"],
+                "date": {"words": [d["id"]], "value": iso(d["text"])},
+            }
+            dr = [w for w in block if w["column"] == "debit"]
+            cr = [w for w in block if w["column"] == "credit"]
+            bal = [w for w in block if w["column"] == "balance"]
+            if dr:
+                cell["debit"] = {"words": [w["id"] for w in dr], "value": sum(amt(w) for w in dr)}
+            if cr:
+                cell["credit"] = {"words": [w["id"] for w in cr], "value": sum(amt(w) for w in cr)}
+            if bal:
+                cell["balance"] = {"words": [w["id"] for w in bal], "value": sum(amt(w) for w in bal)}
+            out.append(cell)
+    return out

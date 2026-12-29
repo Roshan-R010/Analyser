@@ -1,0 +1,16 @@
+def fix(pages):
+    moves = {}
+    for i, p in enumerate(pages):
+        for w in p["words"]:
+            if w["column"] != "balance" or w["value"] is None:
+                continue
+            cands = [r for r in p["rows"] if r["top"] >= w["top"] - 1]
+            if cands:
+                target = min(cands, key=lambda r: r["top"])["id"]
+            elif i + 1 < len(pages) and pages[i + 1]["rows"]:
+                target = pages[i + 1]["rows"][0]["id"]
+            else:
+                continue
+            if target != w["row"]:
+                moves.setdefault(target, []).append(w["id"])
+    return [{"words": ws, "row": r} for r, ws in moves.items()]

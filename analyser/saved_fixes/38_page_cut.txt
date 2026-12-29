@@ -1,0 +1,17 @@
+def fix(pages):
+    out = []
+    for i in range(1, len(pages)):
+        prev, cur = pages[i - 1], pages[i]
+        if not prev["rows"] or not cur["rows"]:
+            continue
+        last = max(prev["rows"], key=lambda r: r["top"])["id"]
+        open_bal = any(w["row"] == last and w["column"] == "balance" and w["value"] is None for w in prev["words"])
+        if not open_bal:
+            continue
+        first_top = min(r["top"] for r in cur["rows"])
+        ids = [w["id"] for w in cur["words"]
+               if w["row"] is None and w["column"] in ("description", "debit", "credit", "amount", "balance")
+               and w["top"] < first_top]
+        if ids:
+            out.append({"words": ids, "row": last})
+    return out

@@ -3,6 +3,7 @@
 Avg balance = average of every calendar day's closing balance within the statement
 period (days before the first transaction use the opening balance). With several
 accounts, each day's balances are added up. Summary rows average the monthly figures.
+A month no statement covers is unknown, not zero: it has a row, but no average counts it.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ class CashflowRow:
     dr_entries: Decimal
     returns: int | None  # None on summary rows
     month: date | None = None  # set on month rows
+    missing: bool = False  # no statement covers any day of this month
 
     @property
     def net(self) -> Decimal:
@@ -69,12 +71,17 @@ def daily_balances(acc: Account) -> dict[date, Decimal]:
 
 
 def total_daily_balances(accounts: list[Account]) -> dict[date, Decimal]:
-    """Sum of all accounts' closing balances for each day any account covers."""
+    """Sum of all accounts' closing balances for each day any account covers. Days whose entries nobody gave us are
+    left out, unless another account covers them."""
     total: dict[date, Decimal] = {}
+    known: set[date] = set()
     for acc in accounts:
+        gaps = [g for g in acc.gaps if g.missing]
         for d, b in daily_balances(acc).items():
             total[d] = total.get(d, ZERO) + b
-    return total
+            if not any(g.start <= d <= g.end for g in gaps):
+                known.add(d)
+    return {d: b for d, b in total.items() if d in known}
 
 
 def build_cashflow(accounts: list[Account], returns_by_month: dict[date, int] | None = None,
@@ -110,6 +117,7 @@ def build_cashflow(accounts: list[Account], returns_by_month: dict[date, int] | 
             dr_entries=Decimal(sum(1 for t in mt if t.debit)),
             returns=returns_by_month.get(m, 0),
             month=m,
+            missing=not mt and not days,
         ))
         m = _next_month(m)
 
@@ -123,6 +131,7 @@ def build_cashflow(accounts: list[Account], returns_by_month: dict[date, int] | 
 
 
 def _summary(label: str, rows: list[CashflowRow], average: bool) -> CashflowRow:
+    rows = [r for r in rows if not r.missing]
     n = Decimal(len(rows))
     credit = sum((r.credit for r in rows), ZERO)
     debit = sum((r.debit for r in rows), ZERO)

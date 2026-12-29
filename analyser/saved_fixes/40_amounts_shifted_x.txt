@@ -1,0 +1,31 @@
+def cells(pages):
+    out = []
+    for p in pages:
+        found = {}
+        for w in p["words"]:
+            r = w["row"]
+            if r is None:
+                continue
+            s = w["text"].replace(",", "").strip()
+            body = s.replace(".", "", 1)
+            if not (s.count(".") == 1 and body.isdigit() and len(s.split(".")[1]) == 2):
+                continue
+            x = w["x1"]
+            if abs(x - 736) <= 2:
+                f = "balance"
+            elif abs(x - 686) <= 2:
+                f = "credit"
+            elif abs(x - 647) <= 2:
+                f = "debit"
+            else:
+                continue
+            found.setdefault(r, {}).setdefault(f, []).append(w)
+        for r, fields in found.items():
+            if all(ws[0]["column"] == f for f, ws in fields.items()):
+                continue
+            cell = {"row": r}
+            for f, ws in fields.items():
+                if len(ws) == 1:
+                    cell[f] = {"words": [ws[0]["id"]], "value": float(ws[0]["text"].replace(",", ""))}
+            out.append(cell)
+    return out

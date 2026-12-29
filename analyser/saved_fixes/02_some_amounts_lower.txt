@@ -1,0 +1,27 @@
+def fix(pages):
+    out = []
+    for p in pages:
+        rules = sorted(p.get("rules", []))
+        if len(rules) < 2:
+            continue
+
+        def band(y):
+            found = None
+            for i, r in enumerate(rules):
+                if r <= y:
+                    found = i
+            return found
+
+        row_of_band = {}
+        for r in p["rows"]:
+            b = band(r["top"])
+            if b is not None:
+                row_of_band.setdefault(b, r["id"])
+
+        for w in p["words"]:
+            b = band(w["top"])
+            if b is None or b not in row_of_band:
+                continue
+            if w["row"] != row_of_band[b]:
+                out.append({"words": [w["id"]], "row": row_of_band[b]})
+    return out

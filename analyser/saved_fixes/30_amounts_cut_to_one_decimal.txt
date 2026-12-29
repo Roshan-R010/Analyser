@@ -1,0 +1,13 @@
+def values(entries):
+    res = []
+    for i in range(1, len(entries)):
+        e = entries[i]
+        d = e["debit"]
+        if not d:
+            continue
+        credit = e["credit"] or 0
+        need = round(entries[i - 1]["balance"] + credit - e["balance"], 2)
+        gap = round(need - d, 2)
+        if 0 < gap < 0.1:
+            res.append({"entry": i, "field": "debit", "value": need})
+    return res

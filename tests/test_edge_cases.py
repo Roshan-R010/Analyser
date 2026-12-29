@@ -33,6 +33,8 @@ def tx(d, debit="0", credit="0", balance=None, desc="X", **kw):
     ("500 CR", "500.00"), ("500.00 Cr.", "500.00"), ("₹ 67,058.89", "67058.89"), ("Rs. 1,000.50", "1000.50"),
     ("INR 2,500.00", "2500.00"), (".50", "0.50"), ("-.50", "-0.50"), ("1,000.5", "1000.50"), ("-250", "-250.00"),
     ("1000", "1000.00"), ("0", "0.00"),
+    # Union Bank netbanking: one decimal, Cr/Dr in brackets
+    ("21500.0(Cr)", "21500.00"), ("250.0(Dr)", "-250.00"), ("1,85,000.64(Cr)", "185000.64"), ("500.00 (Dr)", "-500.00"),
 ])
 def test_parse_amount_formats(text, expected):
     assert parse_amount(text) == D(expected)
@@ -219,3 +221,49 @@ def test_mode_rules(desc, mode):
 def test_name_key_ignores_spacing_punctuation_and_company_suffix():
     assert name_key("BRIGHT AUTOMATIONS") == name_key("BRIGHTAUTOMATIONS") == name_key("Bright Automations Pvt. Ltd.")
     assert name_key("") == "" and name_key("PVT LTD") != "x"
+
+
+def test_bob_account_number_in_both_of_its_layouts():
+    import yaml
+    from analyser.profiles import PROFILE_DIR
+    raw = yaml.safe_load((PROFILE_DIR / "bob.yaml").read_text(encoding="utf-8"))
+    old = read_details("Account Number IFSC Code\n12345678901234 BARB0ABCDEF\n", raw)
+    new = read_details("Customer Id: UAX000000 Account No: 123XXXXXXXX456\nBranch Name: SOMEWHERE\n", raw)
+    assert old.account_no == "12345678901234"
+    assert new.account_no == "123XXXXXXXX456", "the TRAN DATE / NARRATION layout masks the middle digits"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("10000cr", "10000.00"), ("10,000.00Cr", "10000.00"), ("10000dr", "-10000.00"),
+    ("10000.00-", "-10000.00"), ("1,234.50-", "-1234.50"),  # a trailing minus: an overdrawn balance
+    ("Cr 10000", "10000.00"), ("Dr 10,000.00", "-10000.00"), ("CR10000.00", "10000.00"),  # the side first
+])
+def test_amounts_with_the_side_stuck_on_or_first(text, expected):
+    assert parse_amount(text) == D(expected)
+
+
+@pytest.mark.parametrize("text,side", [("10000cr", "cr"), ("10,000.00Cr", "cr"), ("500.00DR.", "dr"),
+                                       ("Cr 10000", "cr"), ("CR10000.00", "cr"), ("10000.00-", "")])
+def test_the_side_is_found_when_stuck_to_the_number(text, side):
+    assert amount_side(text) == side
+
+
+def test_the_period_is_the_dates_after_from_not_an_earlier_date_on_the_line():
+    # SBI: the account's opening date comes first on the same line
+    d = read_details("Account Open Date : 25-09-2013 Statement From : 01-07-2026 To 30-09-2026\n")
+    assert (d.period_from, d.period_to) == (date(2026, 7, 1), date(2026, 9, 30))
+
+
+def test_a_period_printed_before_its_label_is_still_read():
+    d = read_details("01/07/2026 to 30/09/2026 (statement period)\n")
+    assert (d.period_from, d.period_to) == (date(2026, 7, 1), date(2026, 9, 30))
+
+
+def test_a_name_after_a_title_on_its_own_line_is_the_holder_for_any_bank():
+    assert read_details("BRANCH ROAD\nMr. RAVI KUMAR S\nPin Code : 600001\n").holder.upper() == "RAVI KUMAR S"
+    assert read_details("M/s. SRI BALAJI TRADERS\nAccount No : 12345678901\n").holder.upper() == "SRI BALAJI TRADERS"
+
+
+def test_a_labelled_name_still_wins_over_a_title_line():
+    d = read_details("Mr. NOMINEE PERSON\nAccount Holder Name : RAVI KUMAR\n")
+    assert d.holder.upper() == "RAVI KUMAR"

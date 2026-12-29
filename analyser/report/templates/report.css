@@ -144,16 +144,19 @@ table.loantable tbody.lender.long { break-inside: auto; }
 .verdict .vtitle { font-size: 11.5px; font-weight: 700; min-width: 108px; text-transform: uppercase; letter-spacing: .04em; }
 .verdict .vtext p { margin: 0 0 4px; } .verdict .vtext ul { margin: 2px 0 4px; padding-left: 15px; }
 .verdict .vtext li { margin: 1px 0; }
+.verdict .place { margin: 0 0 9px; line-height: 1.5; } .verdict .place:last-child { margin-bottom: 0; } .verdict .whose { font-weight: 700; }
 .verdict.ok { background: var(--good-bg); border-color: #b9dcb9; border-left-color: var(--good); }
 .verdict.ok .vtitle { color: var(--good); }
 .verdict.bad { background: var(--critical-bg); border-color: #efc2c2; border-left-color: var(--critical); }
 .verdict.bad .vtitle { color: var(--critical); }
+.verdict.warn { background: var(--warning-bg); border-color: #ecd9a8; border-left-color: var(--warning-ink); }
+.verdict.warn .vtitle { color: var(--warning-ink); }
 .stats.small { margin-top: -4px; padding-top: 10px; border-top: 1px solid var(--line); gap: 48px; }
 .stats.small .mid { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 h2.sec { font-size: 11.5px; margin: 16px 0 6px; padding: 0 0 0 8px; border: 0; border-left: 3px solid var(--blue);
          color: var(--blue); }
 table.loantable.plain td, table.loantable.plain th { white-space: nowrap; }
-table.loantable.plain td:nth-child(3) { white-space: normal; }
+table.loantable.plain td:nth-child(2), table.loantable.plain td:nth-child(3) { white-space: normal; }
 .goodword { color: var(--good); font-weight: 600; } .warnword { color: var(--critical); font-weight: 700; }
 .flaglist .flag, .checklist .chk { display: flex; gap: 10px; padding: 5px 6px; border-bottom: 1px solid var(--line); font-size: 9.4px; }
 .flaglist .lvl, .checklist .lvl { min-width: 40px; font-size: 7.8px; font-weight: 700; text-transform: uppercase;

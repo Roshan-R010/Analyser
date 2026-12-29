@@ -46,10 +46,17 @@ def cashflow_page(cf) -> dict:
                           cell(inr(r.avg_balance), cls="n neg" if r.avg_balance < 0 else "n"),
                           cell(count(r.cr_entries), cls="n"), cell(count(r.dr_entries), cls="n"), ret]}
 
+    def month(m):
+        if m.missing:
+            return {"cells": [cell(m.label), {**cell("no statement given", cls="muted"), "span": 7}]}
+        return row(m.label, m, returns=m.returns)
+
+    left_out = [m.label for m in cf.months if m.missing]
+    per_month = "the average row is per month" + (f", without {', '.join(left_out)}" if left_out else "")
     blocks = [
         {"title": "Month by month", "subline": _count(len(cf.months), "month"), "right": f"Net ₹{inr(cf.total.net)}",
-         "rows": [row(m.label, m, returns=m.returns) for m in cf.months]},
-        {"title": "Totals and averages", "subline": "whole statement period · the average row is per month", "right": "",
+         "rows": [month(m) for m in cf.months]},
+        {"title": "Totals and averages", "subline": f"whole statement period · {per_month}", "right": "",
          "rows": [row("Total", cf.total, rounded=True), row("Monthly avg", cf.monthly_avg, rounded=True)]},
     ]
     rows = []
@@ -106,7 +113,7 @@ def returns_page(rs) -> dict:
 
 def suspicion_page(report) -> dict:
     """Where each suspicious statement stops adding up, in the block style of the other pages."""
-    columns = cols(("Page", "", 6), ("Date", "", 10), ("Entry", "", 29), ("Balance before (₹)", "n", 12),
+    columns = cols((" / ".join(sorted({s.place.title() for s in report.suspicious})) or "Page", "", 6), ("Date", "", 10), ("Entry", "", 29), ("Balance before (₹)", "n", 12),
                    ("Entry (₹)", "n", 11), ("Should be (₹)", "n", 11), ("Printed (₹)", "n", 11),
                    ("Gap (₹)", "n", 10))
     blocks = []
@@ -119,9 +126,10 @@ def suspicion_page(report) -> dict:
                 cell(inr2(f.previous), cls="n"), cell(amount, cls="n"), cell(inr2(f.expected), cls="n"),
                 cell(inr2(f.printed) if f.printed is not None else "none printed", cls="n amt"),
                 cell(inr2(f.difference) if f.difference is not None else "–", cls="n warn")]})
-        more = f"+{s.more} more not listed" if s.more else ""
+        more = f"+{s.more} more" if s.more else ""
         title = f"Statement {s.statement_no} · {s.file_name}" if s.file_name else f"Statement {s.statement_no}"
-        sub = (_count(s.breaks, "entry", "entries") + " out of " + str(s.rows) + " do not add up") if s.breaks \
+        sub = (_count(s.breaks, "entry", "entries") + " out of " + str(s.rows) + " do not add up"
+               + (f", ₹{inr2(s.off_by)} off in all" if s.off_by else "")) if s.breaks \
             else " · ".join(s.problems)
         blocks.append({"title": title, "subline": sub, "right": more, "bad": True, "rows": rows})
     return {"cols": columns, "blocks": [b for b in blocks if b["rows"]]}

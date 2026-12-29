@@ -1,0 +1,47 @@
+MON = {"Jan": "01", "Feb": "02", "Mar": "03", "Apr": "04", "May": "05", "Jun": "06",
+       "Jul": "07", "Aug": "08", "Sep": "09", "Oct": "10", "Nov": "11", "Dec": "12"}
+
+
+def fix(pages):
+    out = []
+    for p in pages:
+        tops = {r["id"]: r["top"] for r in p["rows"]}
+        dated = {}
+        for w in p["words"]:
+            r = w["row"]
+            if r in tops and w["is_date"] and w["column"] == "date":
+                dated[r] = min(dated.get(r, 1e9), w["top"])
+        ids = []
+        for w in p["words"]:
+            r = w["row"]
+            if r is None or r not in tops:
+                continue
+            if any(c.isdigit() for c in w["text"]) or w["text"] == "-":
+                continue
+            if w["top"] - dated.get(r, tops[r]) < -6:
+                ids.append(w["id"])
+        if ids:
+            out.append({"words": ids, "row": None})
+    return out
+
+
+def cells(pages):
+    out = []
+    for p in pages:
+        dates = sorted([w for w in p["words"] if w["row"] is None and w["column"] == "date"
+                        and w["is_date"] and w["text"][:1].isdigit() and w["top"] < p["start"]],
+                       key=lambda w: w["top"])
+        for i, d in enumerate(dates):
+            lo = d["top"] - 8
+            hi = dates[i + 1]["top"] - 8 if i + 1 < len(dates) else p["start"] - 8
+            dd, mm, yy = d["text"].split("-")
+            cell = {"row": None, "page": p["page"], "top": d["top"],
+                    "date": {"words": [d["id"]], "value": "20" + yy + "-" + MON[mm] + "-" + dd.zfill(2)}}
+            for w in p["words"]:
+                if w["row"] is not None or not (lo <= w["top"] < hi):
+                    continue
+                if w["column"] not in ("debit", "credit", "balance") or w["value"] is None:
+                    continue
+                cell[w["column"]] = {"words": [w["id"]], "value": w["value"]}
+            out.append(cell)
+    return out

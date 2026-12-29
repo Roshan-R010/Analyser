@@ -1,0 +1,27 @@
+def cells(pages):
+    def money(t):
+        p = t.replace(",", "").split(".")
+        return len(p) == 2 and p[0].isdigit() and len(p[1]) == 2 and p[1].isdigit()
+    side = {"description": "debit", "debit": "credit", "credit": "balance"}
+    out = []
+    for pg in pages:
+        cols = pg["columns"]
+        for r in pg["rows"]:
+            got = {}
+            for w in pg["words"]:
+                if w["is_date"] or not money(w["text"]) or abs(w["top"] - r["top"]) >= 1:
+                    continue
+                mid = (w["x0"] + w["x1"]) / 2
+                for c in cols:
+                    if c["x0"] <= mid < c["x1"] and c["name"] in side:
+                        got[side[c["name"]]] = w
+            if "balance" not in got:
+                continue
+            bw = got["balance"]
+            row = {"row": r["id"], "balance": {"words": [bw["id"]], "value": float(bw["text"].replace(",", ""))}}
+            for k in ("debit", "credit"):
+                if k in got:
+                    w = got[k]
+                    row[k] = {"words": [w["id"]], "value": float(w["text"].replace(",", ""))}
+            out.append(row)
+    return out

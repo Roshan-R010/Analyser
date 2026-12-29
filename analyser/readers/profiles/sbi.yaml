@@ -1,0 +1,4 @@
+id: sbi
+name: State Bank of India
+detect:
+  header: ['\bSBIN0\w{6}\b', 'State Bank of India']

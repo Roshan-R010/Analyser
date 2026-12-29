@@ -1,0 +1,10 @@
+def fix(pages):
+    out = []
+    for p in pages:
+        for w in p["words"]:
+            t = w["text"].strip().lower()
+            if (w["column"] == "credit" and t in ("dr", "cr")
+                    and not any(c.isdigit() for c in w["text"])
+                    and w["row"] is not None):
+                out.append({"words": [w["id"]], "row": None})
+    return out

@@ -74,3 +74,20 @@ def open_statement(path: str | Path, password: str | None = None) -> pdfplumber.
         pdf.close()
         raise NotAPdf(f"{path.name} has no pages")
     return pdf
+
+
+def save_unlocked(src: str | Path, password: str | None, dest: str | Path) -> None:
+    """Write a copy of a password-protected PDF that opens without the password (for the developer, so
+    the password itself never has to be passed on). An Excel file too."""
+    from analyser.excel import is_excel, save_unlocked_excel
+    if is_excel(src):
+        save_unlocked_excel(src, password, dest)
+        return
+    import pypdfium2 as pdfium
+    import pypdfium2.raw as pdfium_c
+
+    doc = pdfium.PdfDocument(str(src), password=password or None)
+    try:
+        doc.save(str(dest), flags=pdfium_c.FPDF_REMOVE_SECURITY)
+    finally:
+        doc.close()

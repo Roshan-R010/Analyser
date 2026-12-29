@@ -1,0 +1,21 @@
+def values(entries):
+    out = []
+    for i in range(1, len(entries)):
+        prev = entries[i - 1]["balance"]
+        e = entries[i]
+        d = e["debit"] or 0
+        c = e["credit"] or 0
+        diff = round(prev - d + c - e["balance"], 2)
+        if abs(diff) < 0.005:
+            continue
+        if d:
+            field, new, text = "debit", round(d + diff, 2), e["debit_text"]
+        elif c:
+            field, new, text = "credit", round(c - diff, 2), e["credit_text"]
+        else:
+            continue
+        tenths = int(round(new * 100)) // 10
+        if str(text).replace(",", "") != "%d.%d" % (tenths // 10, tenths % 10):
+            continue
+        out.append({"entry": i, "field": field, "value": new})
+    return out

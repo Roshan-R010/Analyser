@@ -1,0 +1,12 @@
+def cells(pages):
+    out = []
+    for p in pages:
+        for r in p["rows"]:
+            rid = r["id"]
+            ws = [w for w in p["words"] if w["row"] == rid]
+            debits = [w for w in ws if w["column"] == "debit" and any(c.isdigit() for c in w["text"])]
+            drs = [w for w in ws if w["column"] == "credit" and w["text"].strip().upper() == "DR"]
+            if len(debits) == 1 and drs:
+                d = debits[0]
+                out.append({"row": rid, "debit": {"words": [d["id"]], "value": float(d["text"].replace(",", ""))}})
+    return out

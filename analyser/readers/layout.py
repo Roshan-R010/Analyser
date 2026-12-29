@@ -171,23 +171,45 @@ def field_for(heading: str, extra_rules: list[tuple[str, str]] | None = None) ->
     return "other"
 
 
-def is_heading_line(text: str) -> bool:
+def heading_rules(named: dict[str, str]) -> tuple[tuple[str, ...], list[tuple[str, str]]]:
+    """Heading names a bank prints, by field (from Claude reading page 1 of a bank we have no profile for):
+    the names to recognise its heading row by, and rules that put each column in its field. Longer names
+    are checked first, so a "Date" column never takes over "Value Date"."""
+    names = tuple(sorted({normalise_heading(h) for h in named if normalise_heading(h)}, key=len, reverse=True))
+    rules = [(rf"^{re.escape(normalise_heading(h))}\b", fld)
+             for h, fld in sorted(named.items(), key=lambda kv: len(normalise_heading(kv[0])), reverse=True)
+             if normalise_heading(h)]
+    return names, rules
+
+
+def _heading_score(text: str, names: tuple[str, ...] = ()) -> int:
+    """How many column headings a line holds: our usual words, or the names a bank was given."""
     low = text.lower()
-    return sum(bool(re.search(g, low)) for g in HEADING_GROUPS) >= 3
+    usual = sum(bool(re.search(g, low)) for g in HEADING_GROUPS)
+    if not names:
+        return usual
+    norm = normalise_heading(text)
+    return max(usual, sum(bool(re.search(rf"(^|\s){re.escape(n)}(\s|$)", norm)) for n in names))
 
 
-def find_table(geo: PageGeometry, extra_rules: list[tuple[str, str]] | None = None) -> Table | None:
-    """Find the transaction table's heading row on this page and build its columns."""
+def is_heading_line(text: str, names: tuple[str, ...] = ()) -> bool:
+    return _heading_score(text, names) >= 3
+
+
+def find_table(geo: PageGeometry, extra_rules: list[tuple[str, str]] | None = None,
+               names: tuple[str, ...] = ()) -> Table | None:
+    """Find the transaction table's heading row on this page and build its columns.
+    names: heading names a new bank prints (see heading_rules), so its heading row is recognised."""
     for i, line in enumerate(geo.lines):
         # The heading may wrap over up to three lines ("Withdra" / "wal" / "(Dr)"), so the words that
         # name the columns can be spread across them
         wrapped = [line]
-        starts = not re.search(r"\d", line.text) and sum(bool(re.search(g, line.text.lower())) for g in HEADING_GROUPS) >= 2
+        starts = not re.search(r"\d", line.text) and _heading_score(line.text, names) >= 2
         for nxt in geo.lines[i + 1:i + 3] if starts else []:
             if nxt.top - wrapped[-1].top > HEADER_SECOND_LINE or re.search(r"\d", nxt.text):
                 break
             wrapped.append(nxt)
-        if not is_heading_line(" ".join(ln.text for ln in wrapped)):
+        if not is_heading_line(" ".join(ln.text for ln in wrapped), names):
             continue
         heading_lines = [line]
         for nxt in geo.lines[i + 1:i + 3]:
@@ -196,7 +218,7 @@ def find_table(geo: PageGeometry, extra_rules: list[tuple[str, str]] | None = No
                 break
             # A ruled line closes the heading: what is below it is the first entry (Yes Bank), even
             # when it sits close and has no digits
-            if (is_heading_line(" ".join(ln.text for ln in heading_lines))
+            if (is_heading_line(" ".join(ln.text for ln in heading_lines), names)
                     and _ruled_between(geo.h_rules, heading_lines[-1], nxt)):
                 break
             heading_lines.append(nxt)

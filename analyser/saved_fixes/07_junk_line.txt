@@ -1,0 +1,43 @@
+def cells(pages):
+    order = [r["id"] for p in pages for r in p["rows"]]
+    tops = {r["id"]: r["top"] for p in pages for r in p["rows"]}
+    by_row = {}
+    for p in pages:
+        for w in p["words"]:
+            if w["row"] is not None:
+                by_row.setdefault(w["row"], []).append(w)
+
+    def num(ws, col):
+        return sum((w["value"] or 0) for w in ws if w["column"] == col)
+
+    def bals(rid):
+        return [w for w in by_row.get(rid, []) if w["column"] == "balance"]
+
+    out = []
+    for i, rid in enumerate(order):
+        cand = bals(rid)
+        if len(cand) < 2:
+            continue
+        flow = num(by_row.get(rid, []), "credit") - num(by_row.get(rid, []), "debit")
+        prev = None
+        if i > 0 and len(bals(order[i - 1])) == 1:
+            prev = bals(order[i - 1])[0]["value"]
+        nxt = None
+        nflow = 0
+        if i + 1 < len(order) and len(bals(order[i + 1])) == 1:
+            nxt = bals(order[i + 1])[0]["value"]
+            nws = by_row.get(order[i + 1], [])
+            nflow = num(nws, "credit") - num(nws, "debit")
+        best, best_score = None, None
+        for c in cand:
+            v = c["value"]
+            if v is None:
+                continue
+            ok = 1 if (prev is not None and abs(prev + flow - v) < 0.005) else 0
+            ok2 = 1 if (nxt is not None and abs(v + nflow - nxt) < 0.005) else 0
+            score = (ok + ok2, -abs(c["top"] - tops[rid]))
+            if ok + ok2 > 0 and (best_score is None or score > best_score):
+                best, best_score = c, score
+        if best is not None:
+            out.append({"row": rid, "balance": {"words": [best["id"]], "value": best["value"]}})
+    return out

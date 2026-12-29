@@ -1,0 +1,49 @@
+def targets(pages):
+    found = {}
+    for pi, pg in enumerate(pages):
+        rows = pg["rows"]
+        for w in pg["words"]:
+            if w["column"] != "balance":
+                continue
+            best = None
+            for r in rows:
+                if r["top"] < w["top"] and (best is None or r["top"] > best["top"]):
+                    best = r
+            if best is not None:
+                found[w["id"]] = best["id"]
+            elif pi > 0 and pages[pi - 1]["rows"]:
+                found[w["id"]] = pages[pi - 1]["rows"][-1]["id"]
+    return found
+
+def fix(pages):
+    found = targets(pages)
+    current = {}
+    for pg in pages:
+        for w in pg["words"]:
+            current[w["id"]] = w["row"]
+    out = {}
+    for wid, r in found.items():
+        if r != current.get(wid):
+            out.setdefault(r, []).append(wid)
+    return [{"words": ws, "row": r} for r, ws in out.items()]
+
+def cells(pages):
+    found = targets(pages)
+    tops = {}
+    words = {}
+    for pg in pages:
+        for r in pg["rows"]:
+            tops[r["id"]] = r["top"]
+        for w in pg["words"]:
+            words[w["id"]] = w
+    groups = {}
+    for wid, r in found.items():
+        groups.setdefault(r, []).append(wid)
+    res = []
+    for r, ids in groups.items():
+        if len(ids) < 2 or r not in tops:
+            continue
+        want = tops[r] + 12.6
+        best = min(ids, key=lambda i: abs(words[i]["top"] - want))
+        res.append({"row": r, "balance": {"words": [best], "value": words[best]["value"]}})
+    return res

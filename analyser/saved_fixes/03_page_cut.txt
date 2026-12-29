@@ -1,0 +1,14 @@
+def fix(pages):
+    out = []
+    for i in range(1, len(pages)):
+        p = pages[i]
+        prev = pages[i - 1]["rows"]
+        if not p["rows"] or not prev:
+            continue
+        first_top = min(r["top"] for r in p["rows"])
+        last = prev[-1]["id"]
+        for w in p["words"]:
+            if (w["row"] is None and w["top"] < first_top and w["x0"] >= 448
+                    and not w["is_date"] and any(c.isdigit() for c in w["text"])):
+                out.append({"words": [w["id"]], "row": last})
+    return out

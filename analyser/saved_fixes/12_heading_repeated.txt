@@ -1,0 +1,24 @@
+def cells(pages):
+    months = {"Jan": "01", "Feb": "02", "Mar": "03", "Apr": "04", "May": "05", "Jun": "06",
+              "Jul": "07", "Aug": "08", "Sep": "09", "Oct": "10", "Nov": "11", "Dec": "12"}
+    out = []
+    for p in pages:
+        for r in p["rows"]:
+            ws = [w for w in p["words"] if w["row"] == r["id"]]
+            stray = [w for w in ws if w["column"] in ("date", "debit", "credit", "balance")
+                     and abs(w["top"] - r["top"]) >= 1]
+            if not stray:
+                continue
+            on = [w for w in ws if abs(w["top"] - r["top"]) < 1]
+            cell = {"row": r["id"]}
+            d = [w for w in on if w["column"] == "date"]
+            if d:
+                t = d[0]["text"].split("-")
+                cell["date"] = {"words": [d[0]["id"]],
+                                "value": t[2] + "-" + months[t[1]] + "-" + t[0]}
+            for col in ("debit", "credit", "balance"):
+                c = [w for w in on if w["column"] == col and w["value"] is not None]
+                if c:
+                    cell[col] = {"words": [c[0]["id"]], "value": c[0]["value"]}
+            out.append(cell)
+    return out

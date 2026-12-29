@@ -1,0 +1,20 @@
+def fix(pages):
+    out = []
+    prev_last = None
+    for p in pages:
+        rows = p["rows"]
+        if not rows:
+            continue
+        first_top = min(r["top"] for r in rows)
+        start = p.get("start")
+        for w in p["words"]:
+            mid = (w["top"] + w["bottom"]) / 2
+            if w["row"] is not None and w["column"] in ("debit", "credit", "amount"):
+                best = min(rows, key=lambda r: abs(mid - r["top"]))
+                if best["id"] != w["row"]:
+                    out.append({"words": [w["id"]], "row": best["id"]})
+            elif (w["row"] is None and w["column"] in ("date", "value_date", "description")
+                  and start is not None and start < mid < first_top and prev_last is not None):
+                out.append({"words": [w["id"]], "row": prev_last})
+        prev_last = rows[-1]["id"]
+    return out

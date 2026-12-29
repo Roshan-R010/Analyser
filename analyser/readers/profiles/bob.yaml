@@ -4,7 +4,10 @@ detect:
   header: ['\bBARB0\w{6}\b', 'Bank of Baroda']
 details:
   # "Account Number  IFSC Code" heading, then "<number> <IFSC>"
-  account_no: 'Account Number\s+IFSC Code\s*\n(\d{8,20})'
+  account_no:
+    - 'Account Number\s+IFSC Code\s*\n(\d{8,20})'
+    # the "TRAN DATE / NARRATION" layout: "Account No: 358XXXXXXXX813" (middle digits masked)
+    - 'Account No:\s*(\d{2,6}X{3,14}\d{2,6})\b'
   # "Account Name  Branch Name" heading, then "<NAME> <BRANCH>" on one line: the branch is the
   # trailing part that is printed again in the branch address below
   holder: '(?s)Account Name\s+Branch Name\s*\n(?P<h>.+?)\s+([A-Z][A-Z ]+?)\n(?=.*\b\2\b)'

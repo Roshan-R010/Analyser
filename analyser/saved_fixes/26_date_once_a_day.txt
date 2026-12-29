@@ -1,0 +1,26 @@
+def cells(pages):
+    months = {"JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+              "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12}
+    out = []
+    for p in pages:
+        loose = [w for w in p["words"] if w["row"] is None]
+        for d in loose:
+            if d["column"] != "value_date" or not d["is_date"]:
+                continue
+            same = [w for w in loose if abs(w["top"] - d["top"]) < 1.0]
+            bal = [w for w in same if w["column"] == "balance"]
+            if not bal:
+                continue
+            parts = d["text"].upper().split("-")
+            iso = str(2000 + int(parts[2])) + "-" + str(months[parts[1]]).zfill(2) + "-" + str(int(parts[0])).zfill(2)
+            e = {"row": None, "page": p["page"], "top": d["top"],
+                 "date": {"words": [d["id"]], "value": iso},
+                 "balance": {"words": [b["id"] for b in bal], "value": bal[0]["value"]}}
+            deb = [w for w in same if w["column"] == "debit"]
+            cred = [w for w in same if w["column"] == "credit"]
+            if deb:
+                e["debit"] = {"words": [w["id"] for w in deb], "value": deb[0]["value"]}
+            elif cred:
+                e["credit"] = {"words": [w["id"] for w in cred], "value": cred[0]["value"]}
+            out.append(e)
+    return out

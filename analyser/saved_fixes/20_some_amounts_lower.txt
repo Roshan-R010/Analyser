@@ -1,0 +1,33 @@
+def fix(pages):
+    rows = [r for p in pages for r in p["rows"]]
+    tops = {r["id"]: r["top"] for r in rows}
+    order = [r["id"] for r in rows]
+    pos = {rid: i for i, rid in enumerate(order)}
+    out = []
+    for p in pages:
+        rules = sorted(p.get("rules", []))
+        for w in p["words"]:
+            if w["column"] not in ("debit", "credit"):
+                continue
+            if w["row"] is None:
+                # figure sitting in a ruled band that has a row: take the row whose dated line is in that band, by the word's top
+                if len(rules) < 2:
+                    continue
+                bands = [(a, b) for a, b in zip(rules, rules[1:]) if a <= w["top"] < b]
+                if not bands:
+                    continue
+                a, b = bands[0]
+                inside = [r for r in p["rows"] if a <= r["top"] < b]
+                if len(inside) == 1:
+                    out.append({"words": [w["id"]], "row": inside[0]["id"]})
+                continue
+            cur = w["row"]
+            i = pos[cur]
+            if i == 0:
+                continue
+            prev = order[i - 1]
+            spacing = tops[cur] - tops[prev]
+            # figure printed above its own row's dated line, and at least halfway down the row above
+            if w["top"] < tops[cur] - 0.25 * spacing and w["top"] - tops[prev] >= 0.5 * spacing:
+                out.append({"words": [w["id"]], "row": prev})
+    return out

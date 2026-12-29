@@ -1,0 +1,23 @@
+def fix(pages):
+    out = []
+    for p in pages:
+        tops = {r["id"]: r["top"] for r in p["rows"]}
+        money = [w for w in p["words"]
+                 if w["column"] in ("debit", "credit", "amount")
+                 and w["row"] is not None and w["value"] is not None
+                 and w["row"] in tops]
+        if not money:
+            continue
+        offs = sorted(w["top"] - tops[w["row"]] for w in money)
+        typ = offs[len(offs) // 2]
+        for w in money:
+            best = w["row"]
+            bd = abs(w["top"] - tops[best] - typ)
+            for cand in (w["row"] - 1, w["row"] + 1):
+                if cand in tops:
+                    d = abs(w["top"] - tops[cand] - typ)
+                    if d < bd:
+                        best, bd = cand, d
+            if best != w["row"]:
+                out.append({"words": [w["id"]], "row": best})
+    return out

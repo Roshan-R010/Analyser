@@ -1,0 +1,12 @@
+def cells(pages):
+    out = []
+    for p in pages:
+        for r in p["rows"]:
+            ws = [w for w in p["words"] if w["row"] == r["id"]]
+            amts = [w for w in ws if w["column"] in ("debit", "credit") and w["value"] is not None]
+            on_line = [w for w in amts if abs(w["top"] - r["top"]) < 1]
+            below = [w for w in amts if abs(w["top"] - r["top"]) >= 1]
+            if len(on_line) == 1 and below:
+                w = on_line[0]
+                out.append({"row": r["id"], w["column"]: {"words": [w["id"]], "value": w["value"]}})
+    return out

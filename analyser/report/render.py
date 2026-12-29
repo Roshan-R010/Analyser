@@ -19,6 +19,7 @@ from analyser.report.blocks import cashflow_page, returns_page, suspicion_page
 from analyser.fmt import inr, inr2
 from analyser.sections.loans import loan_blocks
 from analyser.sections.returns import FUNDS
+from analyser.sections.suspicion import CHECK_OPENING, FRESH_COPY, MARKED
 
 TEMPLATES = Path(__file__).parent / "templates"
 FONTS = TEMPLATES / "fonts"
@@ -159,7 +160,7 @@ def render_html(r: Report, generated: datetime | None = None) -> str:
     return env.get_template("report.html.j2").render(
         r=r, css=font_css() + "\n" + (TEMPLATES / "report.css").read_text(encoding="utf-8"),
         cash_page=cashflow_page(cf), returns_page=returns_page(r.returns), suspicion_page=suspicion_page(r),
-        suspect_nos={s.statement_no for s in r.suspicious},
+        suspect_nos={s.statement_no for s in r.suspicious}, check_nos={s["statement_no"] for s in r.to_check},
         returns_money=sum((b.amount or 0 for b in r.returns.bounces), Decimal(0)),
         returns_charges=sum((b.charge_total for b in r.returns.bounces), Decimal(0)),
         period=f"{_d(first)} – {_d(last)}", short_period=_short_period(first, last),
@@ -176,10 +177,11 @@ def render_html(r: Report, generated: datetime | None = None) -> str:
         loan_emis=[ln.emi for ln in r.loans if ln.emi and ln.payments],
         loan_has_chit=any(ln.type == "Chit fund" and ln.payments for ln in r.loans),
         generated=f"{(generated or datetime.now()):%d %b %Y, %I:%M %p}",
+        marked=MARKED, check_opening=CHECK_OPENING, fresh_copy=FRESH_COPY,
         bank_name=lambda b: names.get(b, b.upper()), mask=_mask, amounts=_amounts, dates=_dates, months=_months,
         funds_count=sum(1 for b in r.returns.bounces if b.kind == FUNDS),
         chart_bars=charts.bars_in_out(labels, [m.credit for m in cf.months], [m.debit for m in cf.months]),
-        chart_line=charts.line_balance(labels, [m.avg_balance for m in cf.months]),
+        chart_line=charts.line_balance(labels, [None if m.missing else m.avg_balance for m in cf.months]),
         chart_modes_in=charts.mode_bars(r.modes_in, charts.BLUE),
         chart_modes_out=charts.mode_bars(r.modes_out, charts.ORANGE),
     )
@@ -191,7 +193,7 @@ _CHROME = ('width:100%;font-size:7px;color:#7a7974;padding:0 11mm;display:flex;'
 HEADER = (_FONT + f'<div style="{_CHROME};letter-spacing:.06em;text-transform:uppercase;font-weight:600">'
           '<span style="color:#0b0b0b">{who}</span><span>Bank statement analysis</span></div>')
 FOOTER = (_FONT + f'<div style="{_CHROME}">'
-          '<span>{who} · Statement analysis · computer-generated</span>'
+          '<span>{who}Statement analysis · computer-generated</span>'
           '<span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>')
 
 
@@ -208,7 +210,7 @@ def print_pdf(html: str, out: Path, borrower: str = "") -> Path:
         page.pdf(path=str(out), format="A4", print_background=True,
                  margin={"top": "14mm", "bottom": "13mm", "left": "11mm", "right": "11mm"},
                  display_header_footer=True, header_template=HEADER.replace('{who}', who),
-                 footer_template=FOOTER.replace('{who}', who))
+                 footer_template=FOOTER.replace('{who}', f"{who} · " if who else ""))
         browser.close()
     return out
 
@@ -223,7 +225,7 @@ def summary_json(r: Report) -> dict:
         "all_checks_ok": r.all_checks_ok,
         "suspicious": [{"statement": s.statement_no, "level": s.level, "entries_not_adding_up": s.breaks,
                         "entries_checked": s.rows, "problems": s.problems,
-                        "places": [{"page": f.page_no, "date": num(f.date), "entry": f.description,
+                        "places": [{s.place: f.page_no, "date": num(f.date), "entry": f.description,
                                     "balance_before": num(f.previous), "should_be": num(f.expected),
                                     "printed": num(f.printed), "hint": f.hint} for f in s.findings]}
                        for s in r.suspicious],
@@ -234,7 +236,7 @@ def summary_json(r: Report) -> dict:
         "totals": {"credit": num(cf.total.credit), "debit": num(cf.total.debit),
                    "avg_balance": num(cf.total.avg_balance.quantize(Decimal("0.01")))},
         "months": [{"month": f"{m.month:%Y-%m}", "credit": num(m.credit), "debit": num(m.debit),
-                    "avg_balance": num(m.avg_balance.quantize(Decimal("0.01"))),
+                    "avg_balance": None if m.missing else num(m.avg_balance.quantize(Decimal("0.01"))),
                     "cr_entries": int(m.cr_entries), "dr_entries": int(m.dr_entries), "returns": m.returns}
                    for m in cf.months],
         "bounces": [{"date": num(b.date), "cheque_no": b.cheque_no, "amount": num(b.amount),

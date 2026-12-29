@@ -1,0 +1,45 @@
+def fix(pages):
+    words, anchors, rows = [], [], []
+    for p in pages:
+        n = p["page"]
+        limit = max(p["rules"]) + 12 if p["rules"] else 100000
+        for r in p["rows"]:
+            rows.append(((n, r["top"]), r["id"]))
+        for w in p["words"]:
+            if w["top"] >= p["start"] - 1 and w["top"] <= limit:
+                words.append((n, w["top"], w["id"], w))
+                if w["column"] == "balance" and w["value"] is not None:
+                    anchors.append((n, w["top"]))
+    words.sort(key=lambda t: (t[0], t[1], t[2]))
+    anchors.sort()
+    rows.sort()
+    starts = []
+    for a in anchors:
+        if not starts or a[0] != starts[-1][0] or a[1] - starts[-1][1] > 3:
+            starts.append(a)
+    target = []
+    j = 0
+    for i, a in enumerate(starts):
+        end = (starts[i + 1][0], starts[i + 1][1] - 3) if i + 1 < len(starts) else (100000, 0)
+        low = (a[0], a[1] - 3)
+        while j < len(rows) and rows[j][0] < low:
+            j += 1
+        target.append(rows[j][1] if j < len(rows) and rows[j][0] < end else None)
+    out = []
+    k = -1
+    last = None
+    broken = False
+    for n, top, wid, w in words:
+        while k + 1 < len(starts) and (starts[k + 1][0], starts[k + 1][1] - 3) <= (n, top):
+            k += 1
+            broken = False
+            last = None
+        if k < 0:
+            continue
+        if last is not None and last[0] == n and top - last[1] > 20:
+            broken = True
+        last = (n, top)
+        row = target[k]
+        if not broken and row is not None and w["row"] != row:
+            out.append({"words": [wid], "row": row})
+    return out

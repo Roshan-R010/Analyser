@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StatementSense launch checklist</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f5f6f2;color:#172e29;font:16px/1.5 system-ui,sans-serif}
+main{max-width:780px;margin:auto;padding:36px 18px 65px}
+h1{font-size:clamp(28px,5vw,40px);line-height:1.15;margin:8px 0}
+h2{font-size:20px;margin:0 0 6px}
+header,section{padding:22px;border:1px solid #d9dfd9;border-radius:14px;background:white;margin:14px 0}
+header{position:sticky;top:0;background:#133e36;color:white;z-index:1}
+progress{width:100%;accent-color:#4ba989;display:block;margin:10px 0}
+small,footer{font-size:14px}small{color:#52675e}header small{color:#ddebe6}
+label{display:flex;gap:12px;padding:13px 0;cursor:pointer}
+label+label{border-top:1px solid #e4e9e5}
+input{flex:none;width:21px;height:21px;margin:2px 0;accent-color:#147461}
+input:checked+span{color:#567468;text-decoration:line-through}
+a{color:#126458}button{float:right;background:white;color:#123b34;border:0;border-radius:6px;padding:5px 12px;cursor:pointer}
+@media print{header{position:static;color:black;background:white}header small{color:black}button,progress{display:none}label,h2{break-inside:avoid}h2{break-after:avoid}main{padding:0}section{padding:12px}}
+</style>
+<main>
+<small>STATEMENTSENSE  /  22 DEC 2026</small>
+<h1>Launch checklist</h1>
+<p>Use synthetic statements until the first two sections are complete. Tick an item once you have verified it or documented why it does not apply. The four pre-ticked items reflect local code checks only.</p>
+<header><button onclick="window.print()">Print / PDF</button><strong id="count" aria-live="polite"></strong>
+<progress id="bar" aria-label="Checklist completion"></progress>
+<small id="save">Ticks are saved in this browser when local storage is available. Print a copy before moving the file.</small></header>
+<section>
+<h2>1 · Before accepting real statements</h2>
+<label><input type="checkbox" id="scope"><span>Identify who uploads each file and whose data it contains. Ask each company to document its authority to share borrower statements, including joint accounts and third-party data.</span></label>
+<label><input type="checkbox" id="consent"><span>Obtain and record active permission for the stated uses before processing. Offer an easy withdrawal route. Reuse valid permission only within its scope. A staff member’s first click cannot cover every future borrower.</span></label>
+<label><input type="checkbox" id="review"><span>Disable automatic forwarding of unlocked PDFs until developer access is authorised and deletion is verifiable. Test failed reads, reading gaps and successful new layouts. Use synthetic files for fixes by default.</span></label>
+<label><input type="checkbox" id="ai"><span>Keep Claude off until you verify API retention, processing locations, permissions and masking with synthetic examples. Record the host and backup locations too.</span></label>
+<label><input type="checkbox" id="rbi"><span>If supporting a regulated lender, have its compliance team approve the Telegram, AI, hosting and developer workflow in writing. Check RBI storage, outsourcing and overseas processing restrictions.</span></label>
+<label><input type="checkbox" id="contact"><span>Set PRIVACY_CONTACT with the operator’s name, address, grievance officer and monitored email. Test it from an unpaid account.</span></label>
+<label><input type="checkbox" id="policy"><span>Complete the policy draft, publish it at a public HTTPS address and register it in BotFather. Check that /privacy matches it. Give borrowers a way to read it and contact you outside Telegram.</span></label>
+</section>
+<section>
+<h2>2 · Protect and delete the files</h2>
+<label><input type="checkbox" id="private"><span>Enforce private chats for statements, passwords, report delivery and sensitive commands. Test that a group message cannot trigger a download or reveal a private session.</span></label>
+<label><input type="checkbox" id="security"><span>Encrypt files, databases and backups at rest. Keep keys separate. Enable two-step verification on Telegram, review signed-in devices and limit administrator access.</span></label>
+<label><input type="checkbox" id="secrets"><span>Keep bot tokens, API keys, PDF passwords, statements and reports out of Git, logs, support screenshots and coding tools. Rotate any exposed credentials.</span></label>
+<label><input type="checkbox" id="deadline"><span>Test the 48-hour target from original upload. The current 47-hour timer starts at forwarding. Track each copy, alert on missed deletions and check downloads, synced folders and trash.</span></label>
+<label><input type="checkbox" id="retention"><span>Set retention periods for reports, account records, security logs, chats and backups. Resolve DPDP Rule 8(3) with Indian counsel before promising deletion of all copies.</span></label>
+<label><input type="checkbox" id="incident"><span>Practise handling a misdirected report. Assign an incident contact, contain access, preserve evidence and check the applicable CERT-In six-hour reporting clock. Prepare for DPDP breach notices separately.</span></label>
+<label><input type="checkbox" id="rights"><span>Test a borrower request for access, correction, withdrawal or deletion without asking them to resend the PDF. Verify identity and track complaints to resolution within one month.</span></label>
+</section>
+<section>
+<h2>3 · Before charging customers</h2>
+<label><input type="checkbox" id="stars"><span>Resolve the current Razorpay flow before selling reports inside Telegram. Use Telegram Stars for in-bot digital services and implement /paysupport.</span></label>
+<label><input type="checkbox" id="terms"><span>Publish terms, plan limits, renewal rules, refund policy and support contact. Explain what happens if a statement is unsupported or a report fails.</span></label>
+<label><input type="checkbox" id="payments"><span>Test duplicate payments, delayed confirmations, refunds and team billing. Confirm invoicing, GST applicability and accounting retention with your accountant.</span></label>
+<label><input type="checkbox" id="accuracy"><span>Flag uncertain figures and require human review against the statement before credit decisions. Provide a correction route and explain that the report does not approve a loan.</span></label>
+</section>
+<section>
+<h2>4 · Verify the release</h2>
+<label><input type="checkbox" id="welcome" checked><span>Welcome guide lists user commands.</span></label>
+<label><input type="checkbox" id="button" checked><span>Privacy policy button and /privacy work before payment.</span></label>
+<label><input type="checkbox" id="optional" checked><span>Start and uploads do not automatically send policy text.</span></label>
+<label><input type="checkbox" id="password" checked><span>Opening the policy leaves a pending PDF password request intact.</span></label>
+<label><input type="checkbox" id="deploy"><span>Deploy the reviewed version. Test with two Telegram accounts and synthetic files, including failed delivery, /clear, idle cleanup, restart and team removal. Confirm each report reaches only its intended recipient.</span></label>
+<label><input type="checkbox" id="reviewdate"><span>Schedule a review before 13 May 2027 for the main DPDP duties and check for new notifications. Repeat when adding providers, recipients or new uses.</span></label>
+</section>
+<footer>Supporting material · <a href="india-privacy-review.md">India research</a> · <a href="privacy-policy.md">Policy draft</a> · <a href="https://telegram.org/tos/bot-developers">Telegram terms</a> · <a href="https://egazette.gov.in/WriteReadData/2025/267650.pdf">DPDP Rules</a><p>This checklist tracks work. Completion does not certify legal compliance.</p></footer>
+</main>
+<script>
+const boxes = [...document.querySelectorAll('input')];
+const key = 'statementsense.launch.v1';
+function render(){
+  const n = boxes.filter(b=>b.checked).length;
+  const bar = document.getElementById('bar');
+  bar.max=boxes.length;
+  bar.value=n;
+  document.getElementById('count').textContent=n+' of '+boxes.length+' complete';
+}
+function warn(){
+  document.getElementById('save').textContent='Browser storage unavailable. Print to PDF to keep your ticks.';
+}
+try {
+  const saved=JSON.parse(localStorage.getItem(key));
+  if(saved) for(const b of boxes) if(typeof saved[b.id]==='boolean') b.checked=saved[b.id];
+} catch {warn()}
+document.addEventListener('change',()=>{
+  render();
+  try {localStorage.setItem(key,JSON.stringify(Object.fromEntries(boxes.map(b=>[b.id,b.checked]))))}
+  catch {warn()}
+});
+render();
+</script>
+</html>

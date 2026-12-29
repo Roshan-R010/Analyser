@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from rapidfuzz import fuzz, process
 
 from analyser.enrich import modes as M
-from analyser.enrich import yesbank
+from analyser.enrich import tmb, yesbank
 from analyser.model import Transaction
 
 CASH, SELF, CHARGES, INTEREST, RETURNS, UNKNOWN = "Cash", "Self", "Charges", "Interest", "Returns", "Unknown"
@@ -41,6 +41,7 @@ CHANNEL_WORDS = {
     "UPIOUT", "IFO", "IFI", "IFN", "FRO", "NFT", "RTG", "INW", "OUTW", "OPM", "PMT", "MID", "SETDT",
     "CHQPAID", "CTSS", "RKS", "NWD", "ATW", "CLGINWPR", "CHQNO", "TRANSAC", "UP", "PAYMENTF", "PAYMENTFRO", "PAYMENTFROM", "TP", "EBANK", "WIB",
     "IBFUNDSTRANSFERCR", "IBFUNDSTRANSFERDR",
+    "UPIAB", "UPIAR", "IMPSAB", "IMPSAR",  # Union Bank: in / out
 }
 # The description itself says it went to the borrower's own account
 SELF_TEXT = re.compile(r"self\s*transf|own\s*a/?c\s*transf", re.I)
@@ -224,6 +225,11 @@ def _words(name: str) -> set[str]:
     return set(re.sub(r"[^A-Z0-9 ]", " ", COMPANY_SUFFIX.sub(" ", name.upper())).split())
 
 
+def same_name(a: str, b: str) -> bool:
+    """One name printed two ways ("KAVITHA R" / "R KAVITHA", "M/S. X" / "X"); any other word makes it another name."""
+    return name_key(a) == name_key(b) or _words(a) == _words(b)
+
+
 def _is_self(name: str, holders: list[str]) -> bool:
     """Is this name the account holder (the borrower's own account)?
 
@@ -286,7 +292,8 @@ def assign_parties(transactions: list[Transaction], holders: list[str],
         elif t.mode == M.RETURN:
             special = RETURNS
         else:
-            own_format = yesbank.party(t, yes_ids) if t.bank == yesbank.BANK else None
+            own_format = (yesbank.party(t, yes_ids) if t.bank == yesbank.BANK
+                          else tmb.party(t) if t.bank == tmb.BANK else None)
             if own_format is not None:
                 raw = own_format  # the bank's own layout says exactly where the name is
             elif t.mode == M.CARD and CARD_SETTLEMENT.search(t.description or ""):
