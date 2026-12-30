@@ -772,8 +772,8 @@ async def _billing_loop(app) -> None:
 
 
 async def grant(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Owner only: /grant ID DAYS [PLAN] [paid] gives someone days on a plan (starter, essential or volume;
-    essential when not named): free days (a demo, a goodwill gift), or, with "paid", days they paid the
+    """Owner only: /grant ID DAYS [PLAN] [paid] gives someone days on a plan (starter, pro or business;
+    pro when not named): free days (a demo, a goodwill gift), or, with "paid", days they paid the
     owner for outside the bot, announced with the same message as a payment."""
     user_id = update.effective_user.id
     if not is_owner(user_id, context):
@@ -785,12 +785,13 @@ async def grant(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if paid:
         args.pop()
     plans = {p.id: p for p in _plans(context.application.bot_data)}
-    plan_id = args[2].lower() if len(args) == 3 else DEFAULT_PLAN
+    called = args[2].lower() if len(args) == 3 else DEFAULT_PLAN
+    plan_id = next((p.id for p in plans.values() if p.name.lower() == called), called)
     if (not accounts or len(args) not in (2, 3) or not args[0].isdigit() or not args[1].isdigit()
             or not 0 < int(args[1]) <= 366 or plan_id not in plans):
-        await update.message.reply_text("Use: /grant ID DAYS [PLAN] [paid]   for example /grant 12345678 30 volume\n"
+        await update.message.reply_text("Use: /grant ID DAYS [PLAN] [paid]   for example /grant 12345678 30 pro\n"
                                         "Add paid if they paid you outside the bot: they get the payment message.\n"
-                                        f"Plans: {', '.join(plans)}")
+                                        f"Plans: {', '.join(p.name.lower() for p in plans.values())}")
         return
     who, days = accounts.holder_of(int(args[0])), int(args[1])  # a team member's id: their team's buyer
     until = accounts.extend(who, days, now(), plan=plan_id)
