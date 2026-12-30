@@ -134,7 +134,7 @@ def test_buying_again_when_out_of_reports_gives_fresh_reports_now(tmp_path):
     a.extend(5, 30, T0, plan="starter")
     for _ in range(20):
         a.record_report(5, T0 + DAY)
-    a.add_link("plink_A", 5, "u", 89900, 30, expire_by=T0 + 11 * DAY, now=T0 + 10 * DAY, plan="starter")
+    a.add_link("plink_A", 5, "u", 69900, 30, expire_by=T0 + 11 * DAY, now=T0 + 10 * DAY, plan="starter")
     credit = a.settle_link("plink_A", T0 + 10 * DAY)
     assert not credit.refused and credit.until == T0 + 40 * DAY
     assert a.access(5, T0 + 10 * DAY).reports_left == 20
@@ -143,23 +143,23 @@ def test_buying_again_when_out_of_reports_gives_fresh_reports_now(tmp_path):
 def test_the_same_or_a_smaller_plan_is_refused_while_reports_are_left(tmp_path):
     a = accounts(tmp_path)
     a.extend(5, 30, T0, plan="essential")
-    a.add_link("plink_A", 5, "u", 89900, 30, expire_by=T0 + 6 * DAY, now=T0 + 5 * DAY, plan="starter")
+    a.add_link("plink_A", 5, "u", 69900, 30, expire_by=T0 + 6 * DAY, now=T0 + 5 * DAY, plan="starter")
     credit = a.settle_link("plink_A", T0 + 5 * DAY)
     assert credit.refused and credit.tg_id == 5
     acc = a.access(5, T0 + 5 * DAY)
-    assert acc.plan == "essential" and acc.paid_until == T0 + 30 * DAY and acc.reports_left == 60
+    assert acc.plan == "essential" and acc.paid_until == T0 + 30 * DAY and acc.reports_left == 50
     assert a.pending_links() == [] and a.settle_link("plink_A", T0 + 5 * DAY) is None, "refused once, never credited later"
-    assert a.refused_links() == [("plink_A", 5, 89900)]
+    assert a.refused_links() == [("plink_A", 5, 69900)]
 
 
 def test_renewing_in_the_last_three_days_adds_after_the_end_and_keeps_reports(tmp_path):
     a = accounts(tmp_path)
     a.extend(5, 30, T0, plan="essential")
     a.record_report(5, T0 + DAY)
-    a.add_link("plink_A", 5, "u", 199900, 30, expire_by=T0 + 29 * DAY, now=T0 + 28 * DAY, plan="essential")
+    a.add_link("plink_A", 5, "u", 149900, 30, expire_by=T0 + 29 * DAY, now=T0 + 28 * DAY, plan="essential")
     credit = a.settle_link("plink_A", T0 + 28 * DAY)
     assert credit.until == T0 + 60 * DAY
-    assert a.access(5, T0 + 28 * DAY).reports_left == 59 + 60
+    assert a.access(5, T0 + 28 * DAY).reports_left == 49 + 50
 
 
 def test_which_plans_can_be_bought(tmp_path):
@@ -190,14 +190,14 @@ def test_ending_a_plan_stops_it_now_and_says_whether_there_was_one(tmp_path):
 def test_stats_count_reports_payments_plans_and_claude_reads(tmp_path):
     a = Accounts(tmp_path / "users.db")
     today = T0 - 5 * 3600  # midnight, five hours before "now"
-    # Payments: one today (Starter), one 3 days ago (More volume), one 40 days ago (Essential).
-    a.add_link("plink_A", 1, "u", 89900, 30, T0 + DAY, T0 - 3600, plan="starter")
+    # Payments: one today (Starter), one 3 days ago (Business), one 40 days ago (Pro).
+    a.add_link("plink_A", 1, "u", 69900, 30, T0 + DAY, T0 - 3600, plan="starter")
     a.settle_link("plink_A", T0 - 3600)
-    a.add_link("plink_B", 2, "u", 219900, 30, T0, T0 - 3 * DAY, plan="volume")
+    a.add_link("plink_B", 2, "u", 249900, 30, T0, T0 - 3 * DAY, plan="volume")
     a.settle_link("plink_B", T0 - 3 * DAY)
-    a.add_link("plink_C", 3, "u", 199900, 30, T0 - 39 * DAY, T0 - 40 * DAY, plan="essential")
+    a.add_link("plink_C", 3, "u", 149900, 30, T0 - 39 * DAY, T0 - 40 * DAY, plan="essential")
     a.settle_link("plink_C", T0 - 40 * DAY)
-    a.add_link("plink_D", 4, "u", 89900, 30, T0 + DAY, T0 - 60, plan="starter")  # still waiting
+    a.add_link("plink_D", 4, "u", 69900, 30, T0 + DAY, T0 - 60, plan="starter")  # still waiting
     # Reports: 3 today by 2 people, 1 yesterday, 1 ten days ago.
     for who, at in ((1, T0 - 60), (1, T0 - 120), (2, T0 - 180), (2, today - 60), (3, T0 - 10 * DAY)):
         a.record_report(who, at)
@@ -206,12 +206,24 @@ def test_stats_count_reports_payments_plans_and_claude_reads(tmp_path):
     s = a.stats(T0, today)
     assert (s.reports_today, s.reports_yesterday, s.reports_7d, s.reports_30d, s.reports_all) == (3, 1, 4, 5, 5)
     assert (s.people_today, s.people_7d) == (2, 2)
-    assert (s.paid_today, s.paid_today_inr) == (1, 899)
-    assert (s.paid_7d, s.paid_7d_inr) == (2, 3098)
-    assert (s.paid_30d, s.paid_all, s.paid_all_inr) == (2, 3, 5097)
+    assert (s.paid_today, s.paid_today_inr) == (1, 699)
+    assert (s.paid_7d, s.paid_7d_inr) == (2, 3198)
+    assert (s.paid_30d, s.paid_all, s.paid_all_inr) == (2, 3, 4697)
     assert s.new_customers_30d == 2
     assert s.active == {"starter": 1, "volume": 1, "essential": 1}
     assert s.ending_soon == 1, "the 2-day plan ends within 3 days"
     assert s.waiting_links == 1 and s.refunds_needed == 0
     assert s.ai_today == 1
     assert s.top_7d[0] == (1, 2) or s.top_7d[0] == (2, 2)
+
+
+def test_a_payment_page_opened_at_the_old_price_still_gives_what_it_showed(tmp_path):
+    """31 Dec 2026: 60 and 120 reports became 50 and 100. A payment page stays open for 2 days."""
+    a = Accounts(tmp_path / "users.db")
+    for who, plan, amount, extra, reports in ((1, "essential", 1999_00, 0, 60), (2, "volume", 2199_00, 0, 120),
+                                              (3, "essential", 2399_00, 2, 60), (4, "essential", 1499_00, 0, 50),
+                                              (5, "volume", 2499_00, 0, 100), (6, "starter", 899_00, 0, 20),
+                                              (7, "essential", 1899_00, 2, 50)):
+        a.add_link(f"plink_{who}", who, "u", amount, 30, T0 + DAY, T0, plan=plan, extra=extra)
+        a.settle_link(f"plink_{who}", T0)
+        assert a.access(who, T0).reports_left == reports, (plan, amount)

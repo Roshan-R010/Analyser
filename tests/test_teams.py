@@ -10,7 +10,7 @@ BUYER, A, B, C, D = 100, 201, 202, 203, 204
 
 
 def team(tmp_path):
-    """A buyer on Essential (60 reports) with a fresh invite code."""
+    """A buyer on Pro (50 reports) with a fresh invite code."""
     a = Accounts(tmp_path / "users.db")
     a.extend(BUYER, 30, T0, plan="essential")
     return a, a.team_code(BUYER, "Ravi")
@@ -26,7 +26,7 @@ def test_joining_shares_the_buyers_plan(tmp_path):
     assert j.status == "joined" and j.buyer_id == BUYER and j.buyer_name == "Ravi"
     assert a.holder_of(A) == BUYER and a.holder_of(BUYER) == BUYER and a.holder_of(999) == 999
     acc = a.access(A, T0)
-    assert acc.active and acc.allowance == 60 and acc.paid_until == T0 + 30 * DAY
+    assert acc.active and acc.allowance == 50 and acc.paid_until == T0 + 30 * DAY
 
 
 def test_every_report_comes_out_of_the_one_allowance(tmp_path):
@@ -36,7 +36,7 @@ def test_every_report_comes_out_of_the_one_allowance(tmp_path):
     a.record_report(A, T0 + 20)
     a.record_report(BUYER, T0 + 30)
     assert a.access(BUYER, T0 + 40).reports_used == 3
-    assert a.access(A, T0 + 40).reports_left == 57
+    assert a.access(A, T0 + 40).reports_left == 47
     t = a.team_of(BUYER, T0 + 40)
     assert t.buyer_name == "Ravi" and [(m.id, m.name, m.reports) for m in t.members] == [(A, "Asha", 2)]
     assert t.buyer_reports == 1
@@ -179,8 +179,8 @@ def paid(a, link_id, tg_id, plan, now, extra=0, requested_by=None, days=30):
 
 def test_prices():
     from analyser.accounts import plan_of, price_paise
-    assert price_paise(plan_of("essential"), 0) == 1999_00
-    assert price_paise(plan_of("essential"), 2) == (1999 + 400) * 100
+    assert price_paise(plan_of("essential"), 0) == 1499_00
+    assert price_paise(plan_of("essential"), 2) == (1499 + 400) * 100
     assert price_paise(None, 1) == 200_00, "one extra person on its own"
 
 
@@ -238,7 +238,7 @@ def test_a_member_renews_the_buyers_plan(tmp_path):
 def test_a_member_sees_the_links_they_asked_for(tmp_path):
     a, code = team(tmp_path)
     a.join(code, A, "Asha", T0)
-    a.add_link("l1", BUYER, "u", 1999_00, 30, T0 + DAY, T0, "essential", requested_by=A)
+    a.add_link("l1", BUYER, "u", 1499_00, 30, T0 + DAY, T0, "essential", requested_by=A)
     assert [l.id for l in a.links_of(A)] == ["l1"]
     assert [l.id for l in a.links_of(BUYER)] == ["l1"]
     assert a.links_of(B) == []
@@ -247,9 +247,9 @@ def test_a_member_sees_the_links_they_asked_for(tmp_path):
 
 def test_an_open_link_is_reused_only_for_the_same_price(tmp_path):
     a, _ = team(tmp_path)
-    a.add_link("l1", BUYER, "u", 1999_00, 30, T0 + DAY, T0, "essential")
-    assert a.open_link(BUYER, T0, plan="essential", amount=1999_00).id == "l1"
-    assert a.open_link(BUYER, T0, plan="essential", amount=2199_00) is None
+    a.add_link("l1", BUYER, "u", 1499_00, 30, T0 + DAY, T0, "essential")
+    assert a.open_link(BUYER, T0, plan="essential", amount=1499_00).id == "l1"
+    assert a.open_link(BUYER, T0, plan="essential", amount=2499_00) is None
 
 
 def test_stats_money_by_plan_renewals_and_people(tmp_path):
@@ -259,6 +259,6 @@ def test_stats_money_by_plan_renewals_and_people(tmp_path):
     paid(a, "l2", C, "essential", T0 - DAY)  # ...and again: a renewal
     paid(a, "p1", BUYER, "person", T0 - DAY, extra=1)
     s = a.stats(T0, T0 - 3600)
-    assert s.money_30d_by_plan == {"essential": (1, 1999), "person": (1, 200)}
+    assert s.money_30d_by_plan == {"essential": (1, 1499), "person": (1, 200)}
     assert s.renewals_30d == 1 and s.extra_people == 1
     assert s.people_with_access == 3, "BUYER, their member A, and C"

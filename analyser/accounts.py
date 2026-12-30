@@ -76,19 +76,23 @@ create table if not exists visitors (  -- everyone who has started the bot, so t
 @dataclass(frozen=True)
 class Plan:
     id: str = "essential"
-    name: str = "Essential"
-    price_inr: int = 1999
+    name: str = "Pro"
+    price_inr: int = 1499
     days: int = 30
-    report_cap: int = 60  # reports in one plan period
+    report_cap: int = 50  # reports in one plan period
 
     @property
     def price_paise(self) -> int:
         return self.price_inr * 100
 
 
-PLANS = (Plan("starter", "Starter", 899, 30, 20),
-         Plan("essential", "Essential", 1999, 30, 60),
-         Plan("volume", "More volume", 2199, 30, 120))
+# The ids stay as they were: the database knows people's plans by them. The names are what customers see.
+PLANS = (Plan("starter", "Starter", 699, 30, 20),
+         Plan("essential", "Pro", 1499, 30, 50),
+         Plan("volume", "Business", 2499, 30, 100))
+# Reports sold before 31 Dec 2026, by plan and price: a payment page opened then still gives what it showed.
+OLD_REPORTS = {("essential", 1999): 60, ("volume", 2199): 120}
+BEFORE_PLANS_REPORTS = 60  # for people who paid before plans existed
 DEFAULT_PLAN = "essential"  # for days given by /grant without a plan, and for people who paid before plans
 
 
@@ -344,7 +348,8 @@ class Accounts:
         if until is None:
             return Access(active=False, paid_until=None, reports_used=0)
         if start is None:  # paid before plans: the plan's reports over the last 30 days
-            start, allowance = now - REPORT_WINDOW_DAYS * DAY, plan_of(plan, self.plans).report_cap
+            start, allowance = now - REPORT_WINDOW_DAYS * DAY, (plan_of(plan, self.plans).report_cap if plan
+                                                                 else BEFORE_PLANS_REPORTS)
         used = c.execute(f"select count(*) from reports where {_BY_HOLDER} and at >= ?",
                          (tg_id, tg_id, start)).fetchone()[0]
         return Access(active=now <= until, paid_until=until, reports_used=used, plan=plan, allowance=allowance)
@@ -365,8 +370,9 @@ class Accounts:
             return True
 
     def _start(self, c: sqlite3.Connection, tg_id: int, plan_id: str, days: int, now: int, acc: Access,
-               from_end: bool) -> int:
-        """A new plan period from now: the plan's reports plus the unused ones, until `from_end` (after the
+               from_end: bool, reports: int | None = None) -> int:
+        """A new plan period from now: the plan's reports (or `reports`, when it was sold with another
+        number) plus the unused ones, until `from_end` (after the
         current end) or now, plus the days."""
         carried = acc.reports_left if acc.active else 0
         start = max(now, acc.paid_until) if from_end and acc.active else now
@@ -374,7 +380,7 @@ class Accounts:
         c.execute("insert into users (tg_id, paid_until, plan, period_start, allowance) values (?, ?, ?, ?, ?) "
                   "on conflict (tg_id) do update set paid_until = excluded.paid_until, plan = excluded.plan, "
                   "period_start = excluded.period_start, allowance = excluded.allowance",
-                  (tg_id, until, plan_id, now, plan_of(plan_id, self.plans).report_cap + carried))
+                  (tg_id, until, plan_id, now, (reports or plan_of(plan_id, self.plans).report_cap) + carried))
         return until
 
     # ------------------------------------------------------------ reports
@@ -627,11 +633,11 @@ class Accounts:
         buyable; checked again here because two links can be paid at once). None when this link was
         already settled, or is unknown or closed: a payment is only ever counted once."""
         with self._write() as c:
-            row = c.execute("select tg_id, days, plan, extra from payment_links where id = ? and state = 'open'",
+            row = c.execute("select tg_id, days, plan, extra, amount from payment_links where id = ? and state = 'open'",
                             (link_id,)).fetchone()
             if row is None:
                 return None
-            tg_id, days, plan_id, extra = row
+            tg_id, days, plan_id, extra, amount = row
             acc = self._access(c, tg_id, now)
 
             def refuse(plan_name: str) -> Credit:
@@ -650,7 +656,8 @@ class Accounts:
             renewal = acc.active and acc.paid_until - now <= RENEW_WINDOW_DAYS * DAY
             upgrade = is_upgrade(acc, now)
             kept = _paid_extra(c, tg_id, now)
-            until = self._start(c, tg_id, plan.id, days, now, acc, from_end=renewal)
+            sold = OLD_REPORTS.get((plan.id, amount // 100 - (extra or 0) * PERSON_PRICE_INR))
+            until = self._start(c, tg_id, plan.id, days, now, acc, from_end=renewal, reports=sold)
             people = kept if upgrade else (extra or 0)  # an upgrade keeps the extras; a renewal pays for them
             if people or kept:
                 _set_extra(c, tg_id, people, until)

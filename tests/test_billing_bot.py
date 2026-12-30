@@ -107,7 +107,7 @@ def test_a_stranger_sees_the_three_plans_as_buttons(tmp_path):
     assert "30 days" in c.said[-1]
     assert [b.callback_data for b in c.buttons()] == ["pay:starter", "pay:essential", "pay:volume"]
     labels = " ".join(b.text for b in c.buttons())
-    for price, reports in [("₹899", "20 reports"), ("₹1,999", "60 reports"), ("₹2,199", "120 reports")]:
+    for price, reports in [("₹699", "20 reports"), ("₹1,499", "50 reports"), ("₹2,499", "100 reports")]:
         assert price in labels and reports in labels
 
 
@@ -116,7 +116,7 @@ def test_pay_makes_one_link_for_this_person_and_reuses_it(tmp_path):
     c.tap("pay:essential")
     urls = [b.url for b in c.buttons() if b.url]
     assert urls == ["https://rzp.io/plink_1"] and "check" in [b.callback_data for b in c.buttons()]
-    assert c.rp.links["plink_1"].amount == 199900 and c.rp.notes["plink_1"] == {"tg_id": str(ME)}
+    assert c.rp.links["plink_1"].amount == 149900 and c.rp.notes["plink_1"] == {"tg_id": str(ME)}
     c.tap("pay:essential")
     assert len(c.rp.links) == 1, "test mode allows only 30 links: an open one must be reused"
 
@@ -228,7 +228,7 @@ def test_my_plan_shows_days_and_reports_left(tmp_path):
     c.accounts.extend(ME, 30, T0)
     c.accounts.record_report(ME, T0)
     c.run(tgbot.plan_cmd)
-    assert "1 of 60" in c.said[-1] and "active until" in c.said[-1]
+    assert "1 of 50" in c.said[-1] and "active until" in c.said[-1]
 
 
 def fake_reading(monkeypatch, tmp_path):
@@ -302,8 +302,8 @@ def test_a_reminder_goes_out_three_days_before_the_end_once(tmp_path, clock):
 
 def test_the_three_plans():
     assert [(p.id, p.name, p.price_inr, p.days, p.report_cap) for p in PLANS] == [
-        ("starter", "Starter", 899, 30, 20), ("essential", "Essential", 1999, 30, 60),
-        ("volume", "More volume", 2199, 30, 120)]
+        ("starter", "Starter", 699, 30, 20), ("essential", "Pro", 1499, 30, 50),
+        ("volume", "Business", 2499, 30, 100)]
 
 
 def test_the_payment_check_runs_in_the_background_and_stops_with_the_bot(tmp_path, monkeypatch):
@@ -343,7 +343,7 @@ def test_startup_with_payments_on_survives_a_console_without_the_rupee_sign(monk
     assert tgbot.main() == 0 and started
     console.flush()
     out = console.buffer.getvalue().decode("cp1252")
-    assert "Payments on (TEST mode)" in out and "1,999" in out
+    assert "Payments on (TEST mode)" in out and "1,499" in out
 
 
 # ---------------------------------------------------------------- three plans
@@ -358,7 +358,7 @@ def test_pay_shows_the_plans_to_pick_from(tmp_path):
 def test_paying_for_starter_gives_starter_and_its_cap(tmp_path):
     c = PayChat(tmp_path)
     c.tap("pay:starter")
-    assert c.rp.links["plink_1"].amount == 89900 and "₹899" in c.said[-1] and "Starter" in c.said[-1]
+    assert c.rp.links["plink_1"].amount == 69900 and "₹699" in c.said[-1] and "Starter" in c.said[-1]
     c.rp.pay("plink_1")
     c.tap("check")
     assert "Starter" in c.said[-2]
@@ -377,7 +377,7 @@ def test_each_plans_report_cap_applies(tmp_path, monkeypatch):
     assert not c.documents and "20 reports" in c.said[-1]
     c.accounts.extend(ME, 30, T0, plan="volume")
     c.run(tgbot.report)
-    assert c.documents, "on More volume the cap is 120"
+    assert c.documents, "on Business the cap is 100"
 
 
 def test_an_open_link_is_reused_only_for_the_same_plan(tmp_path):
@@ -385,7 +385,7 @@ def test_an_open_link_is_reused_only_for_the_same_plan(tmp_path):
     c.tap("pay:starter")
     c.tap("pay:starter")
     c.tap("pay:volume")
-    assert [l.amount for l in c.rp.links.values()] == [89900, 219900]
+    assert [l.amount for l in c.rp.links.values()] == [69900, 249900]
 
 
 def test_an_upgrade_starts_now_for_30_days_and_keeps_unused_reports(tmp_path, clock):
@@ -399,13 +399,13 @@ def test_an_upgrade_starts_now_for_30_days_and_keeps_unused_reports(tmp_path, cl
     c.tap("check")
     acc = c.accounts.access(ME, clock["now"])
     assert acc.plan == "volume" and acc.paid_until == T0 + 40 * DAY
-    assert acc.reports_left == 125, "120 new + 5 unused from Starter"
+    assert acc.reports_left == 105, "100 new + 5 unused from Starter"
 
 
 def test_the_paid_amount_must_be_the_plans_price(tmp_path):
     c = PayChat(tmp_path)
     c.tap("pay:volume")
-    c.rp.pay("plink_1", amount=89900)  # the Starter price paid on a More volume link
+    c.rp.pay("plink_1", amount=69900)  # the Starter price paid on a Business link
     c.tap("check")
     assert not c.accounts.access(ME, T0).active
 
@@ -416,7 +416,17 @@ def test_a_reminder_offers_the_same_plan(tmp_path, clock):
     clock["now"] = until - 2 * DAY
     asyncio.run(tgbot.send_reminders(c.app))
     _, text, buttons = c.pushed[0]
-    assert "More volume" in text and [b.callback_data for row in buttons.inline_keyboard for b in row] == ["pay:volume"]
+    assert "Business" in text and [b.callback_data for row in buttons.inline_keyboard for b in row] == ["pay:volume"]
+
+
+def test_grant_takes_the_names_customers_see(tmp_path):
+    c = PayChat(tmp_path, user_id=OWNER)
+    for name, plan, reports in (("pro", "essential", 50), ("Business", "volume", 100), ("volume", "volume", 100)):
+        c.accounts = c.app.bot_data["accounts"] = Accounts(tmp_path / f"{name}.db", plans=PLANS)
+        c.args = ["55", "30", name]
+        c.run(tgbot.grant)
+        acc = c.accounts.access(55, tgbot.now())
+        assert (acc.plan, acc.reports_left) == (plan, reports), name
 
 
 def test_grant_can_name_a_plan_and_defaults_to_essential(tmp_path):
@@ -436,7 +446,7 @@ def test_someone_who_paid_before_plans_existed_counts_as_essential(tmp_path):
                           f"insert into users values ({ME}, {T0 + 10 * DAY}, null);")
     c = PayChat(tmp_path, accounts=Accounts(db))
     c.run(tgbot.plan_cmd)
-    assert "Essential" in c.said[-1] and "of 60" in c.said[-1]
+    assert "Pro" in c.said[-1] and "of 60" in c.said[-1]
 
 
 # ---------------------------------------------------------------- one plan at a time
@@ -486,7 +496,7 @@ def test_a_second_plan_cannot_be_bought_while_one_has_reports_left(tmp_path):
     c = PayChat(tmp_path)
     c.accounts.extend(ME, 30, T0, plan="essential")
     c.tap("pay:starter")
-    assert not c.rp.links and "Essential" in c.said[-1]
+    assert not c.rp.links and "Pro" in c.said[-1]
     assert [b.callback_data for b in c.buttons()] == ["pay:volume"]
 
 
@@ -509,7 +519,7 @@ def test_a_payment_that_would_be_a_second_plan_is_not_added_and_the_owner_is_tol
     c.rp.cancel_fails = True  # paid before the bot could cancel it
     c.tap("check")
     acc = c.accounts.access(ME, T0)
-    assert acc.plan == "essential" and acc.reports_left == 60
+    assert acc.plan == "essential" and acc.reports_left == 50
     to_owner = [t for who, t, _ in c.pushed if who == OWNER]
     to_me = " ".join(c.said[-2:] + [t for who, t, _ in c.pushed if who == ME])
     refund = [t for t in to_owner if "refund" in t.lower()]
@@ -687,7 +697,7 @@ def test_the_owner_is_told_about_each_payment_once(tmp_path):
     c.tap("check")
     told = [t for t in _to_owner(c) if "₹" in t]
     assert len(told) == 1
-    assert "₹1,999" in told[0] and "Essential" in told[0] and str(ME) in told[0]
+    assert "₹1,499" in told[0] and "Pro" in told[0] and str(ME) in told[0]
 
 
 def test_a_payment_the_owner_is_told_about_from_i_ve_paid_too(tmp_path):
@@ -697,7 +707,7 @@ def test_a_payment_the_owner_is_told_about_from_i_ve_paid_too(tmp_path):
     c.rp.pay("plink_1")
     c.tap("check")
     told = [t for t in _to_owner(c) if "₹" in t]
-    assert len(told) == 1 and "₹899" in told[0] and "Starter" in told[0]
+    assert len(told) == 1 and "₹699" in told[0] and "Starter" in told[0]
 
 
 def test_ive_paid_without_paying_during_a_running_plan_says_not_received(tmp_path):

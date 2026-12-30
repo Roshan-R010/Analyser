@@ -19,7 +19,7 @@ def clock(monkeypatch):
 
 
 def chats(tmp_path, *people):
-    """The buyer (on Essential) and other people, sharing one database and one fake Razorpay."""
+    """The buyer (on Pro) and other people, sharing one database and one fake Razorpay."""
     buyer = PayChat(tmp_path, user_id=BUYER)
     buyer.user.first_name = "Ravi"
     buyer.accounts.extend(BUYER, 30, T0, plan="essential")
@@ -84,7 +84,7 @@ def test_the_buyer_gets_the_invite_link_with_the_payment(tmp_path):
     c.user.first_name = "Ravi"
     c.tap("pay:essential")
     link = c.accounts.links_of(BUYER)[-1]
-    assert c.rp.links[link.id].amount == 1999_00 == link.amount
+    assert c.rp.links[link.id].amount == 1499_00 == link.amount
     c.rp.pay(link.id)
     c.tap("check")
     assert "Payment received" in c.said[-2] and "?start=join_" in c.said[-1] and "👥 Team" in c.said[-1]
@@ -115,7 +115,7 @@ def test_a_member_who_renews_gets_no_invite_link(tmp_path, clock):
 def test_joining_through_the_link(tmp_path):
     buyer, staff = chats(tmp_path, MEMBER)
     join(staff, invite_code(buyer))
-    assert "You're in a team now (Ravi)" in staff.said[-1] and "60 reports left" in staff.said[-1]
+    assert "You're in a team now (Ravi)" in staff.said[-1] and "50 reports left" in staff.said[-1]
     to_buyer = [p for p in buyer.pushed if p[0] == BUYER]
     assert to_buyer and "Staff1 joined your team." in to_buyer[-1][1]
     assert [b.text for row in to_buyer[-1][2].inline_keyboard for b in row] == ["Remove Staff1"]
@@ -233,7 +233,7 @@ def test_a_member_sees_no_pay_buttons_while_the_plan_runs(tmp_path):
     buyer, staff = chats(tmp_path, MEMBER)
     join(staff, invite_code(buyer))
     staff.run(tgbot.plan_cmd)
-    assert "0 of 60 used by the team" in staff.said[-1] and staff.buttons() == []
+    assert "0 of 50 used by the team" in staff.said[-1] and staff.buttons() == []
     staff.tap("pay:volume")
     assert "Only Ravi can change the team's plan" in staff.said[-1]
 
@@ -241,7 +241,7 @@ def test_a_member_sees_no_pay_buttons_while_the_plan_runs(tmp_path):
 def test_the_buyer_can_still_upgrade(tmp_path):
     buyer, = chats(tmp_path)
     buyer.run(tgbot.plan_cmd)
-    assert any("More volume" in b for b in labels(buyer))
+    assert any("Business" in b for b in labels(buyer))
 
 
 def test_when_the_team_plan_ends_a_member_renews_it_with_extra_people(tmp_path, clock):
@@ -254,10 +254,10 @@ def test_when_the_team_plan_ends_a_member_renews_it_with_extra_people(tmp_path, 
     member = staff[0]
     member.run(tgbot.report)
     assert "Your team's plan (Ravi) ended" in member.said[-1]
-    assert "Essential · ₹2,399 · 60 reports" in labels(member)  # 6 people: 2 extra
+    assert "Pro · ₹1,899 · 50 reports" in labels(member)  # 6 people: 2 extra
     member.tap("pay:essential")
     link = buyer.accounts.links_of(201)[-1]
-    assert link.tg_id == BUYER and link.amount == 2399_00 and link.extra == 2
+    assert link.tg_id == BUYER and link.amount == 1899_00 and link.extra == 2
     buyer.rp.pay(link.id)
     member.tap("check")
     assert "Payment received" in member.said[-1]
