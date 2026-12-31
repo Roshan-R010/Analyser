@@ -14,7 +14,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from analyser.engine import UNKNOWN, LoadedStatement, UnknownFormat, load_statement
+from analyser import safety
 from analyser.fmt import inr
+from analyser.safety import NOT_STATEMENT, SCAN, UNSAFE
 from analyser.sections.suspicion import (
     CHECK_OPENING,
     check_pages,
@@ -32,6 +34,14 @@ UNKNOWN_FORMAT_MESSAGE = ("This statement format does not exist in our system ye
 OK, SUSPICIOUS = "ok", "suspicious"
 CHECK = "check"  # readable, but our reader left a gap: reported (never as suspicious), PDF to the developer
 NEEDS_PASSWORD, WRONG_PASSWORD, UNREADABLE, REJECTED = "needs_password", "wrong_password", "unreadable", "rejected"
+
+# A file that is no statement we can use, whoever's fault: no report, not for the owner, and counted (frontends: a pause
+# after three)
+WRONG_FILE = {
+    NOT_STATEMENT: "This doesn't look like a bank statement. Send the statement PDF from your bank.",
+    SCAN: "NO SCANS or photos. Send the original PDF from your bank's app, website or email.",
+    UNSAFE: "This file isn't safe to open. Download the statement again from your bank.",
+}
 
 
 @dataclass
@@ -57,6 +67,10 @@ class ReportResult:
     all_checks_ok: bool
 
 
+def refused(name: str, kind: str) -> FileOutcome:
+    return FileOutcome(kind, name, WRONG_FILE[kind])
+
+
 def read_file(path: str | Path, password: str | None = None, layout_reader=None) -> FileOutcome:
     """Read and balance-check one statement.
 
@@ -67,13 +81,33 @@ def read_file(path: str | Path, password: str | None = None, layout_reader=None)
     from analyser.excel import is_excel
     if is_excel(path):
         return _read_excel(Path(path), password, layout_reader)
+    if found := safety.look(path, password):
+        return refused(Path(path).name, found)
     outcome = _opening_looked_up(Path(path), password, _read_known(Path(path), password), layout_reader)
     if (outcome.status in (CHECK, SUSPICIOUS, REJECTED) and layout_reader is not None and outcome.loaded is not None
             and not outcome.loaded.own_numbers):  # the statement's own mistakes are nobody's to repair
         outcome = _repaired_known(Path(path), password, outcome, layout_reader)
     if outcome.status != REJECTED:
         return outcome
-    return _read_new_layout(Path(path), password, layout_reader) or outcome
+    new = _read_new_layout(Path(path), password, layout_reader)
+    if _claude_said_no(path, password, layout_reader) and not (new is not None and new.ok and _bank_named(new.loaded)):
+        return refused(Path(path).name, NOT_STATEMENT)
+    return new or outcome
+
+
+def _bank_named(loaded: LoadedStatement) -> bool:
+    """By its header or its IFSC code. A shop's bill or ledger names no bank."""
+    return loaded.statement.bank not in (UNKNOWN, "New bank")
+
+
+def _claude_said_no(path: str | Path, password: str | None, layout_reader) -> bool:
+    from analyser.excel import is_excel, sheet_text
+    from analyser.new_layout import first_page_text
+    said_no = getattr(layout_reader, "said_no", None)
+    try:
+        return said_no is not None and said_no((sheet_text if is_excel(path) else first_page_text)(path, password))
+    except Exception:  # noqa: BLE001 - not known: as if Claude had not been asked
+        return False
 
 
 SELF_FIX_NOTE = "Some entries are printed in an unusual way: check the name and a few entries."
@@ -100,7 +134,7 @@ def self_fix(path: str | Path, password: str | None, outcome: FileOutcome, layou
         if got.how == selffix_run.SOLVED:
             better = _ok(path, got.loaded, SELF_FIX_NOTE)
             better.self_fixed = got.problem or "solved"
-        elif got.how == selffix_run.OWN_NUMBERS or got.how == selffix_run.SOME_LEFT and (
+        elif got.how == selffix_run.OWN_NUMBERS and _bank_named(got.loaded) or got.how == selffix_run.SOME_LEFT and (
                 outcome.status == REJECTED or len(got.loaded.check.breaks) < len(outcome.loaded.check.breaks)):
             better = _judge(path, got.loaded)
         if not better.ok:
@@ -141,6 +175,8 @@ def _read_excel(path: Path, password: str | None, layout_reader) -> FileOutcome:
     loaded = outcome.loaded
     if loaded is None:
         return outcome
+    if outcome.status == REJECTED and not safety.has_balance(top := sheet_text(path, password)) and not safety.has_entries(top):
+        return refused(path.name, NOT_STATEMENT)
     note = POOL_NOTE
     if layout_reader is not None and (outcome.status == REJECTED
                                       or loaded.new_layout and lacks_details(loaded.statement)):
@@ -155,6 +191,8 @@ def _read_excel(path: Path, password: str | None, layout_reader) -> FileOutcome:
                 fill_details(loaded, hint)
         except Exception:  # noqa: BLE001 - never worse than without Claude
             pass
+    if (loaded.new_layout or outcome.status == REJECTED) and not _bank_named(loaded) and _claude_said_no(path, password, layout_reader):
+        return refused(path.name, NOT_STATEMENT)
     if loaded.new_layout:
         loaded.suggested_profile = build_profile(loaded)
         outcome = _ok(path, loaded, note)

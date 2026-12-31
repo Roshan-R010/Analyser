@@ -294,6 +294,9 @@ def hide_private(text: str) -> str | None:
     return hidden
 
 
+NO_STATEMENT = "no statement"  # Claude's answer, kept in place of a hint
+
+
 def to_hint(data: dict, text: str) -> LayoutHint | None:
     """Check Claude's answer against the page: a heading that is not on the page is dropped, and
     a table without a date, a balance and amounts is no answer."""
@@ -386,11 +389,16 @@ class LayoutReader:
         if key not in self._seen:  # what is kept holds Claude's pointer, never a name
             self._seen[key] = self._ask(hidden)
         hint = self._seen[key]
-        if hint is None:
+        if hint is None or hint == NO_STATEMENT:
             return None
         return replace(hint, holder=holder_at(text, hint.holder_line, hint.holder_cells))
 
-    def _ask(self, text: str) -> LayoutHint | None:
+    def said_no(self, text: str) -> bool:
+        """Claude was asked about this page and answered that it is no bank statement (no answer is not a no)."""
+        hidden = hide_private(text)
+        return hidden is not None and self._seen.get(hashlib.sha256(number_lines(hidden).encode()).hexdigest()) == NO_STATEMENT
+
+    def _ask(self, text: str) -> LayoutHint | str | None:
         _count_call(self)
         try:
             response = self.client.beta.messages.create(
@@ -415,7 +423,10 @@ class LayoutReader:
             return None
         try:
             answer = next(b.text for b in response.content if b.type == "text")
-            return to_hint(json.loads(answer), text)
+            data = json.loads(answer)
+            if isinstance(data, dict) and data.get("is_bank_statement") is False:
+                return NO_STATEMENT
+            return to_hint(data, text)
         except (StopIteration, ValueError, TypeError, AttributeError) as e:
             log.warning("Claude layout answer unusable: %s", type(e).__name__)
             return None

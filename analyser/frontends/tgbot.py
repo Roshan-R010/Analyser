@@ -64,9 +64,9 @@ from telegram.constants import ChatAction
 from telegram.error import BadRequest, Forbidden, NetworkError, TelegramError, TimedOut
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from analyser import service
-from analyser.accounts import (DEFAULT_PLAN, PERSON, PERSON_PRICE_INR, PLANS, RENEW_WINDOW_DAYS, TEAM_INCLUDED,
-                               Accounts, Plan, buyable, is_upgrade, plan_of, price_paise)
+from analyser import safety, service
+from analyser.accounts import (DEFAULT_PLAN, HOUR, PERSON, PERSON_PRICE_INR, PLANS, RENEW_WINDOW_DAYS, TEAM_INCLUDED,
+                               WRONG_FILES, Accounts, Plan, buyable, is_upgrade, plan_of, price_paise)
 from analyser.excel import is_excel
 from analyser.frontends.razorpay import Razorpay, RazorpayError
 from analyser.frontends.turn import shared_turn
@@ -93,6 +93,8 @@ FORWARD_KEEP = 47 * 3600
 FORWARD_GRACE = 3600  # past its time by this much, Telegram's 48 hours are over: stop trying
 IST = timezone(timedelta(hours=5, minutes=30))
 AI_DAILY_CAP = 30  # hidden safety ceiling on Claude readings per team (or buyer) a day; owners have no limit
+AI_RUPEES_A_PERSON = 100  # the same in rupees, and for all customers together: .env can set another figure. Above it a
+AI_RUPEES_A_DAY = 300  # statement is read without Claude, and one that needs Claude goes to the owner
 FIXING = asyncio.Semaphore(1)  # one self-fix at a time, beside BUSY: it mostly waits for Claude, and nobody else should wait for it
 BUSY = asyncio.Semaphore(1)  # reading and printing are heavy: one at a time, everyone else waits their turn
 
@@ -975,7 +977,19 @@ def _layout_reader_for(user_id: int, context: ContextTypes.DEFAULT_TYPE):
         return reader
     if accounts is None or accounts.ai_reads(user_id, now()) >= AI_DAILY_CAP:
         return None
+    if accounts.ai_cost(now(), user_id) >= _rupees("AI_RUPEES_A_PERSON", AI_RUPEES_A_PERSON):
+        return None
+    if accounts.ai_cost(now()) >= _rupees("AI_RUPEES_A_DAY", AI_RUPEES_A_DAY):
+        log.warning("Claude's rupees for today are used up")
+        return None
     return reader
+
+
+def _rupees(setting: str, usual: float) -> float:
+    try:
+        return float(os.environ.get(setting, "").strip() or usual)
+    except ValueError:
+        return usual
 
 
 SMALL_HELP_SECONDS = 60  # the most of the customer's 5 minutes that what came before the self-fix takes from it
@@ -1027,6 +1041,9 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
     user_id = update.effective_user.id
 
     async def read():
+        # First in a process of its own: a file made to break us breaks only that
+        if not is_excel(path) and (found := await asyncio.to_thread(safety.look_apart, path, password)):
+            return service.refused(path.name, found)
         async with heavy():  # another person's statement may be ahead in the queue: the messages cover that wait too
             reader = _layout_reader_for(user_id, context)
             if reader is None:
@@ -1049,6 +1066,8 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
                 outcome = await asyncio.to_thread(service.self_fix, path, password, outcome, reader, purse)
             if purse.calls and not asked:
                 _count_ai_read(context, user_id)
+        if purse.inr and (accounts := context.application.bot_data.get("accounts")) is not None:
+            accounts.record_ai_cost(user_id, purse.inr, now())
         return outcome
     outcome = await _with_progress(update, "reading the statement", read())
     name = s.shown(outcome.name)
@@ -1070,7 +1089,11 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
             await update.effective_message.reply_text("Wrong password. Try again.")
     else:
         s.waiting = None
-        if outcome.ok:
+        if outcome.status in service.WRONG_FILE:
+            path.unlink(missing_ok=True)
+            await update.effective_message.reply_text(f"✕ {name}\n{outcome.message}{_count_wrong_file(update, context)}")
+        elif outcome.ok:
+            _count_right_file(context, user_id)
             if password:
                 s.password = password  # the next statement of this borrower is probably locked with it too
             s.files.append(outcome)
@@ -1091,6 +1114,35 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
         nxt = s.queue.pop(0)
         await update.effective_message.reply_text(f"📄 Reading {s.shown(nxt.name)}…")
         await _read(update, context, nxt, s.password, remembered=s.password is not None)
+
+
+def _count_wrong_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> str:
+    """What to add to the refusal: a warning before the third, and then that uploads stop for a while."""
+    accounts: Accounts | None = context.application.bot_data.get("accounts")
+    user_id = update.effective_user.id
+    if accounts is None or is_owner(user_id, context):
+        return ""
+    sent = getattr(update.effective_message, "date", None)
+    count, until = accounts.wrong_file(user_id, now(), int(sent.timestamp()) if isinstance(sent, datetime) else None)
+    if until:
+        return f"\n\n⛔ {count} wrong files. Uploads are stopped for {'24 hours' if until - now() > HOUR else '1 hour'}."
+    return f"\n\n⚠ One more wrong file and uploads stop for {'24 hours' if count > WRONG_FILES else '1 hour'}." if count % WRONG_FILES == WRONG_FILES - 1 else ""
+
+
+def _count_right_file(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> None:
+    accounts: Accounts | None = context.application.bot_data.get("accounts")
+    if accounts is not None:
+        accounts.right_file(user_id)
+
+
+async def _paused(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    accounts: Accounts | None = context.application.bot_data.get("accounts")
+    user_id = update.effective_user.id
+    until = accounts.uploads_paused_until(user_id, now()) if accounts and not is_owner(user_id, context) else 0
+    if until:
+        when = datetime.fromtimestamp(until, IST).strftime("%d %b, %I:%M %p").lstrip("0")
+        await update.effective_message.reply_text(f"⛔ Uploads are paused until {when}: too many files that were not bank statements.")
+    return bool(until)
 
 
 def _for_review(outcome: service.FileOutcome) -> bool:
@@ -1115,10 +1167,16 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return False
     s = session_of(context)
     copy = path.with_name(f"{path.stem}_open{path.suffix}") if password else None
+    clean: Path | None = None
     try:
         if copy:
             await asyncio.to_thread(save_unlocked, path, password, copy)
-        with (copy or path).open("rb") as fh:
+        if await asyncio.to_thread(safety.extras, copy or path):  # a script or an attachment: the owner's PDF program would open it
+            clean = path.with_name(f"{path.stem}_clean{path.suffix}")
+            if not await asyncio.to_thread(safety.clean_copy, copy or path, None, clean):
+                log.warning("statement from %s not sent to the developer: it could not be cleaned", user_id)
+                return False
+        with (clean or copy or path).open("rb") as fh:
             caption = (f"Opening balance to check for {user_id}: the report was made. Is it printed in a new place?\n"
                        f"{outcome.message[:300]}"
                        if getattr(outcome.loaded, "opening_unclear", False) else
@@ -1157,8 +1215,9 @@ async def _send_to_developer(update: Update, context: ContextTypes.DEFAULT_TYPE,
         log.error("statement from %s not sent to the developer\n%s", user_id, stack_only(e))
         return False
     finally:
-        if copy:
-            copy.unlink(missing_ok=True)
+        for made in (copy, clean):
+            if made:
+                made.unlink(missing_ok=True)
 
 
 FORWARD_NOTE = "\n\nThis will be deleted from this chat in 2 days: save what you need to your laptop."
@@ -1304,6 +1363,8 @@ def file_kind(doc) -> str:
 @in_turn
 async def on_document(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not await allowed(update, context):
+        return
+    if await _paused(update, context):
         return
     doc = update.message.document
     announced = id(doc) in context.user_data.get("announced", set())
