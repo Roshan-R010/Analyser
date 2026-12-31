@@ -29,6 +29,12 @@ def look_here(monkeypatch):
     monkeypatch.setattr(safety, "look_apart", safety.look)
 
 
+@pytest.fixture(autouse=True)
+def nothing_kept_from_claude(monkeypatch, tmp_path_factory):
+    """Each test starts with an empty memory of Claude's answers, and never writes into the real one (data/claude)."""
+    monkeypatch.setenv("AI_MEMORY", str(tmp_path_factory.mktemp("claude")))
+
+
 def load_passwords():
     """Read `filename.pdf = password` lines from passwords.txt."""
     return read_password_file(PASSWORDS_FILE)

@@ -6,6 +6,7 @@ tests/reports/
 passwords.txt
 .env
 data/*.db
+data/claude/
 __pycache__/
 .venv/
 out/
