@@ -45,6 +45,12 @@ statement or password that isn't here. More skips mean private files are missing
 
 ## How a statement is read
 
+0. The first look (`safety.py`, free): a scan, a file that is no statement, or a harmful one (starts a program, opens to
+   something huge) is refused: `service.WRONG_FILE`. Refuse only what is plain; in doubt the reader and Claude go on. The bot
+   does it in a process of its own first (`look_apart`). Claude's "no bank statement" (`LayoutReader.said_no`) refuses too, unless
+   everything adds up and the bank is named. Such files never reach the owner. Three in 24 hours pause that person's uploads for an hour, six for a
+   day; a right statement starts the count again (`Accounts.wrong_file`). A copy for the owner is sent without scripts and attachments.
+   Claude's cost a day is limited too: `AI_RUPEES_A_PERSON`, `AI_RUPEES_A_DAY` in `.env`.
 1. Known bank: `service.read_file` → `engine.load_statement`, with a profile from
    `analyser/readers/profiles/*.yaml` (detected by IFSC/header patterns in `detect.py`).
 2. Unknown bank or changed layout (`new_layout.py`):

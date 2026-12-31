@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DAY = 86_400
+HOUR = 3_600
 REPORT_WINDOW_DAYS = 30  # people who paid before plans: their reports count over the last 30 days
 RENEW_WINDOW_DAYS = 3  # in a plan's last 3 days any plan may be bought; it starts after the current end
 TEAM_INCLUDED = 4  # people who share one plan, the buyer included
@@ -70,7 +71,21 @@ create table if not exists visitors (  -- everyone who has started the bot, so t
     tg_id      integer primary key,
     first_seen integer not null
 );
+create table if not exists wrong_files (  -- files that were no statement, since this person's last right one
+    tg_id        integer primary key,
+    count        integer not null,
+    last_at      integer not null,
+    paused_until integer not null default 0
+);
+create table if not exists ai_costs (  -- what Claude cost, for the limits of one day
+    tg_id integer not null,
+    at    integer not null,
+    inr   real not null
+);
+create index if not exists ai_costs_by_time on ai_costs (at);
 """
+
+WRONG_FILES = 3  # so many in 24 hours: uploads stop for an hour; twice as many: for a day
 
 
 @dataclass(frozen=True)
@@ -405,6 +420,40 @@ class Accounts:
             h = _holder(c, tg_id)
             return c.execute(f"select count(*) from ai_reads where {_BY_HOLDER} and at > ?",
                              (h, h, now - DAY)).fetchone()[0]
+
+    def record_ai_cost(self, tg_id: int, inr: float, now: int) -> None:
+        with self._write() as c:
+            c.execute("delete from ai_costs where at <= ?", (now - 2 * DAY,))
+            c.execute("insert into ai_costs (tg_id, at, inr) values (?, ?, ?)", (_holder(c, tg_id), now, inr))
+
+    def ai_cost(self, now: int, tg_id: int | None = None) -> float:
+        """Rupees Claude cost in the last 24 hours: for everyone, or for this person's whole team."""
+        with closing(self._connect()) as c:
+            who, args = ("", ()) if tg_id is None else (" and tg_id = ?", (_holder(c, tg_id),))
+            return c.execute(f"select coalesce(sum(inr), 0) from ai_costs where at > ?{who}", (now - DAY, *args)).fetchone()[0]
+
+    # ------------------------------------------------------------ files that are no statement
+
+    def wrong_file(self, tg_id: int, now: int, sent: int | None = None) -> tuple[int, int]:
+        """One more. (how many now, paused until or 0). One sent before we had answered the last wrong one is not
+        counted: files sent together are one mistake."""
+        with self._write() as c:
+            count, last, until = c.execute("select count, last_at, paused_until from wrong_files where tg_id = ?", (tg_id,)).fetchone() or (0, 0, 0)
+            if until > now or (count and sent is not None and sent <= last):
+                return count, until if until > now else 0
+            count = 1 if now - last > DAY else count + 1
+            until = now + DAY if count >= 2 * WRONG_FILES else now + HOUR if count == WRONG_FILES else 0
+            c.execute("insert or replace into wrong_files (tg_id, count, last_at, paused_until) values (?, ?, ?, ?)", (tg_id, count, now, until))
+            return count, until
+
+    def right_file(self, tg_id: int) -> None:
+        with self._write() as c:
+            c.execute("delete from wrong_files where tg_id = ?", (tg_id,))
+
+    def uploads_paused_until(self, tg_id: int, now: int) -> int:
+        """0: not paused."""
+        rows = self._read("select paused_until from wrong_files where tg_id = ? and paused_until > ?", (tg_id, now))
+        return rows[0][0] if rows else 0
 
     # ------------------------------------------------------------ teams
 

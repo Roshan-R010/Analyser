@@ -10,12 +10,23 @@ from pathlib import Path
 
 import pytest
 
+from analyser import safety
 from analyser.unlock import read_password_file
 
 ROOT = Path(__file__).resolve().parent.parent
 STATEMENTS = ROOT / "tests" / "statements"
 EXPECTED = ROOT / "tests" / "expected"
 PASSWORDS_FILE = ROOT / "passwords.txt"
+
+
+REAL_LOOK_APART = safety.look_apart
+
+
+@pytest.fixture(autouse=True)
+def look_here(monkeypatch):
+    """The bot looks at each file in a process of its own first. Here in the same one, or every bot test takes a second
+    longer; tests/test_safety.py tries the real one."""
+    monkeypatch.setattr(safety, "look_apart", safety.look)
 
 
 def load_passwords():
