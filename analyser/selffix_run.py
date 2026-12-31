@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from analyser import selffix
+from analyser import claude_memory, selffix
 from analyser.detect import UNKNOWN
 from analyser.engine import LoadedStatement
 from analyser.new_layout import fill_details, first_page_text, load_new_layout
@@ -50,7 +50,7 @@ class _Texts:
 
 
 # What came of a file already asked about (by its content): code that worked, or None. The same file sent again is not
-# paid for twice. Kept until the bot restarts; it holds no customer data.
+# paid for twice. Kept until the bot restarts (code that worked: for good, claude_memory); it holds no customer data.
 _seen: dict[str, tuple[str, str] | None] = {}
 
 
@@ -62,11 +62,11 @@ def _saved(geos, opt, read) -> selffix.Result | None:
     """A code that worked before, tried on this statement: free. Taken only when every balance follows, like a new one
     (measured on 35 statements they were not written for, 25 Dec 2026: 28 solved, 0 read wrong)."""
     until = time.monotonic() + SAVED_SECONDS
-    for file in sorted(SAVED.glob("*.txt")):
+    for file in (*claude_memory.fixes(), *sorted(SAVED.glob("*.txt"))):
         if time.monotonic() > until:
             break
-        code = file.read_text("utf-8")
         try:
+            code = file.read_text("utf-8")
             done = selffix.apply_code(code, geos, opt, read)
         except Exception:  # noqa: BLE001, S112 - written for another layout
             continue
@@ -122,6 +122,8 @@ def run(path: str | Path, password: str | None, loaded: LoadedStatement | None, 
         result = _saved(geos, opt, read) or selffix.solve(geos, opt, read, purse.ask, bigger=purse.bigger)
         if result.usable:
             _seen[seen_key] = (result.code, result.problem)
+            if result.tries:  # Claude has just written it: the next statement like this one is free
+                claude_memory.keep_fix(result.code)
         elif result.tries and result.tries[-1]["outcome"] != "no usable answer":  # that one is the network or the credit
             _seen[seen_key] = None
     log.info("self-fix: %s after %s tries, Rs %.2f %s", "solved" if result.usable else "not solved", len(result.tries),

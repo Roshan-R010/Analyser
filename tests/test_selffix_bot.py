@@ -175,10 +175,11 @@ def test_the_saved_fixes_are_allowed_code_with_nothing_of_a_statement_in_them():
         assert not re.search(r"\d{5,}|\d,\d{3}|\.pdf|[A-Z]{4}0", code.replace("100000", "")), f.name
 
 
-def test_no_network_is_tried_again_and_not_remembered(tmp_path, fixes_off):
+def test_no_network_is_tried_again_and_not_remembered(tmp_path, fixes_off, monkeypatch):
     pdf = build(tmp_path / "s.pdf", cut=True)
     assert fixed(pdf, Api(ConnectionError(), JOIN))[1].status == service.OK, "one bad moment does not matter"
     selffix_run._seen.clear()
+    monkeypatch.setenv("AI_MEMORY", str(tmp_path / "empty"))  # the code that just worked is kept there
     assert not fixed(pdf, Api(*[ConnectionError()] * 9))[1].self_fixed
     assert fixed(pdf, Api(JOIN))[1].status == service.OK
 

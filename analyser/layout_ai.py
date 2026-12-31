@@ -365,14 +365,16 @@ def _count_call(reader) -> None:
 
 class LayoutReader:
     """One call to Claude per new layout, with the page hidden first (hide_private). An answer is
-    remembered by the page's text, so the same statement sent again is not paid for twice. Any failure
+    remembered by the page's text, also after a restart (claude_memory), so the same statement sent again is not paid for twice. Any failure
     (no credit, network, refusal, odd answer, a page that could not be hidden) gives None, and the bot
     carries on as it would without Claude."""
 
     def __init__(self, client=None, model: str = DEFAULT_MODEL):
         if client is None:
             import anthropic
-            client = anthropic.Anthropic(max_retries=2, timeout=120.0)
+
+            from analyser.claude_memory import remembering
+            client = remembering(anthropic.Anthropic(max_retries=2, timeout=120.0))
         self.client = client
         self.model = model
         self.calls = 0

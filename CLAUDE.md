@@ -64,7 +64,7 @@ statement or password that isn't here. More skips mean private files are missing
    - Self-fix (Claude, last step before the owner; `service.self_fix` → `selffix_run.py`): Claude writes a small function
      that our code runs in a closed box (`selffix.run_code`; seccomp on Linux) and keeps only when the balances follow and
      nothing slid by one entry (`selffix.one_row_off`: the balances alone don't show that; measure with `out/selffix/pairs.py`).
-     First the codes in `analyser/saved_fixes/` are tried, free (measure: `out/selffix/library.py`). Then Haiku up to Rs 5, then Sonnet up to Rs 35 in total, 5 minutes (`selffix_ask.Purse`). PDFs only. Solved: the owner
+     First the codes that worked for customers (`claude_memory.fixes`, the newest 15) and those in `analyser/saved_fixes/` are tried, free (measure: `out/selffix/library.py`). Then Haiku up to Rs 5, then Sonnet up to Rs 35 in total, 5 minutes (`selffix_ask.Purse`). PDFs only. Solved: the owner
      gets the PDF to cross-check (one line, no PDF, with `SEND_FOR_REVIEW=off`). Not solved: the PDF as before, with what Claude tried. `SELF_FIX=off` in `.env` stops it.
 3. `verify.py` decides. Known bank: adds up = OK; the bank's own numbers don't = SUSPICIOUS; our reader missed
    something, or only the opening balance differs = "please check" (never SUSPICIOUS, never "our mistake").
@@ -126,6 +126,10 @@ names, and never gives or changes a number: our reader reads every figure and th
 | A few entries off because of how they are printed (2c) | says which printed word belongs to which entry | `repair.py` |
 | Still not read after all that (self-fix) | writes the one fix our reader is missing, as code | `selffix.py`, `selffix_run.py`, `selffix_ask.py` |
 | Only the opening balance differs | points at where it could be printed | `opening.py` |
+
+Every answer is kept on the disk (`claude_memory.py`, in `data/claude` or `AI_MEMORY`; the question only as a fingerprint), so the
+same question is never paid for twice, also after a restart. Self-fix code that worked is kept there too and tried on every
+later statement. To forget a bad one, delete its file in `data/claude/fixes`. Tests never touch the real folder (`conftest.py`).
 
 A new use needs a row here and in section 3 of `../botfather/privacy_policy.txt`.
 
