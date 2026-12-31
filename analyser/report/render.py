@@ -205,7 +205,10 @@ def print_pdf(html: str, out: Path, borrower: str = "") -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        page = browser.new_page()
+        # The page holds words from a stranger's statement. Everything it needs is inside it (fonts and pictures
+        # are data: links, which are not requests), so it gets no scripts and no network
+        page = browser.new_page(java_script_enabled=False)
+        page.route("**/*", lambda route: route.abort())
         page.set_content(html, wait_until="load")
         page.pdf(path=str(out), format="A4", print_background=True,
                  margin={"top": "14mm", "bottom": "13mm", "left": "11mm", "right": "11mm"},
