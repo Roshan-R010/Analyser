@@ -85,6 +85,7 @@ the figure there goes through the same two checks (matches the entries, or a fir
 A summary box right under the table is kept out of the last entry (`generic._leave_out_box`, only when the entry's
 balance then follows). A dated row we could not read at either end of a statement (`Statement.skipped`) counts as
 a break of ours in `verify`: the report says which page to check, never "every balance adds up".
+A date that does not exist (31/02/2026, 2O/02/2026) still starts an entry (`generic._is_no_real_date`), which then counts the same way: `tests/test_unreadable_date.py`.
 
 An entry cut by a page break is put back together by `generic._join_at_page_break`; the balances decide. It knows
 how the statement prints its amounts (`_Printed`: rounded, or a minus for money out) and leaves out "Carried /
@@ -148,6 +149,12 @@ A new use needs a row here and in section 3 of `../botfather/privacy_policy.txt`
 - Any script that calls the reader needs `if __name__ == "__main__":`. `readers/parallel.py` starts
   `spawn` worker processes, which re-run an unguarded script, so every paid call gets repeated.
   This once cost Rs 16 in duplicate calls.
+
+## The owner's page on the website (`/stats`)
+
+`numbers.py` writes the bot's numbers every 5 minutes to the folder `bot` beside `HEAVY_LOCK`; the website's report maker passes them on.
+No names and only the last 4 digits of a Telegram id may be in it. What is counted by day is the table `numbers` in `accounts.py`.
+The shape is `Stats` in statementsense-app's contract: change both together.
 
 ## Working style
 

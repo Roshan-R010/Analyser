@@ -79,7 +79,7 @@ def verify(st: Statement) -> VerifyResult:
         if position in (0, n):
             at = 0 if position == 0 else n - 1
             balance = st.transactions[at].balance or ZERO
-            res.breaks.append(BalanceBreak(at, page_no, day, "", balance, balance))
+            res.breaks.append(BalanceBreak(at, page_no, day or st.transactions[at].date.isoformat(), "", balance, balance))
     res.breaks.sort(key=lambda b: b.index)
 
     total_dr = sum((t.debit for t in st.transactions), ZERO)
