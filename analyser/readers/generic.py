@@ -304,7 +304,24 @@ def _is_anchor(line_words: list[Word], table: Table) -> bool:
     text = " ".join(w.text for w in line_words if date_col.x0 <= w.xc < date_col.x1)
     if text.startswith("("):
         return False  # "(23-Aug-26)": the value date printed under the date, not a new entry
-    return parse_date(text) is not None or bool(re.match(r"\d{1,2}[-/ ][A-Za-z]{3}[-/ ]?$", text))
+    if parse_date(text) is not None or re.match(r"\d{1,2}[-/ ][A-Za-z]{3}[-/ ]?$", text):
+        return True
+    return _is_no_real_date(text) and _has_figures(Line(line_words), table)
+
+
+_DATE_SHAPE = re.compile(r"^(?=(?:\D*\d){3})\w{1,2}([-/.])\w{1,3}\1(?:\w{4}|\w{2})(?!\S)")
+
+
+def _is_no_real_date(text: str) -> bool:
+    """Printed like a date, but no day there is: 31/02/2026, 2O/02/2026. An entry all the same: read into the one above
+    it, its figures would be dropped there without a word (see _leave_out_box)."""
+    return bool(_DATE_SHAPE.match(text)) and parse_date(text) is None
+
+
+def _dated(ln: Line, table: Table) -> bool:
+    """A date, real or not, in the date column: no part of a box under the table."""
+    date_col = table.by_field()["date"]
+    return _is_no_real_date(" ".join(w.text for w in ln.words if date_col.x0 <= w.xc < date_col.x1))
 
 
 _MONEY_WORD = re.compile(r"^(\(?-?[\d,]*\.\d{1,2}\)?(\(?(cr|dr)\)?)?\.?|\(?(cr|dr)\)?|-)$", re.I)
@@ -595,6 +612,8 @@ def _leave_out_box(rows: list[RawRow], table: Table, opt: ReaderOptions) -> None
         if _complete(row, table, opt, how) and _fits([row], rows[i - 1], rows[i + 1] if i + 1 < len(rows) else None, how):
             continue
         for k in range(len(row.lines) - 1, 0, -1):
+            if _dated(row.lines[k], table):
+                break
             made = _row_of(row.lines[:k], table, row.page_no, opt.description_spills)
             if _complete(made, table, opt, how) and _fits([made], rows[i - 1], None, how):
                 rows[i] = made
@@ -900,6 +919,8 @@ def _add_row(st: Statement, row: RawRow, opt: ReaderOptions, lost: list[Lost] | 
     txn_date = _date(row, "date") or (_partial_date(row) if FIXES["date_from_value_date"] else None)
     if txn_date is None:
         st.warnings.append(f"{where}: row without a readable date skipped: {_cell(row, 'description')[:60]!r}")
+        if _is_no_real_date(_cell(row, "date")):
+            st.skipped.append((len(st.transactions), row.page_no, ""))
         return
 
     balance = _money_cell(row, "balance") if "balance" in row.cells else None

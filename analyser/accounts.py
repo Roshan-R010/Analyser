@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import secrets
 import sqlite3
+import time
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 DAY = 86_400
 HOUR = 3_600
+INDIA = 5 * HOUR + HOUR // 2  # ahead of UTC
 REPORT_WINDOW_DAYS = 30  # people who paid before plans: their reports count over the last 30 days
 RENEW_WINDOW_DAYS = 3  # in a plan's last 3 days any plan may be bought; it starts after the current end
 TEAM_INCLUDED = 4  # people who share one plan, the buyer included
@@ -83,8 +85,16 @@ create table if not exists ai_costs (  -- what Claude cost, for the limits of on
     inr   real not null
 );
 create index if not exists ai_costs_by_time on ai_costs (at);
+create table if not exists numbers (  -- counted for each day in India, for the owner's page: no person in it
+    day  text not null,
+    kind text not null,  -- reading, bank made, bank failed, fix, claude paise
+    name text not null,
+    n    integer not null,
+    primary key (day, kind, name)
+);
 """
 
+READ = ("ok", "check", "suspicious")  # service.py's words for a statement that can go into a report
 WRONG_FILES = 3  # so many in 24 hours: uploads stop for an hour; twice as many: for a day
 
 
@@ -246,6 +256,12 @@ def _set_extra(c: sqlite3.Connection, buyer_id: int, people: int, until: int) ->
     c.execute("insert into teams (buyer_id, code, extra_people, extra_until) values (?, ?, ?, ?) "
               "on conflict (buyer_id) do update set extra_people = excluded.extra_people, "
               "extra_until = excluded.extra_until", (buyer_id, _new_code(), people, until))
+
+
+def _count(c: sqlite3.Connection, at: int, kind: str, name: str, n: int = 1) -> None:
+    day = time.strftime("%Y-%m-%d", time.gmtime(at + INDIA))
+    c.execute("insert into numbers (day, kind, name, n) values (?, ?, ?, ?) "
+              "on conflict (day, kind, name) do update set n = n + excluded.n", (day, kind, name, n))
 
 
 def _new_code() -> str:
@@ -425,6 +441,7 @@ class Accounts:
         with self._write() as c:
             c.execute("delete from ai_costs where at <= ?", (now - 2 * DAY,))
             c.execute("insert into ai_costs (tg_id, at, inr) values (?, ?, ?)", (_holder(c, tg_id), now, inr))
+            _count(c, now, "claude paise", "", round(inr * 100))
 
     def ai_cost(self, now: int, tg_id: int | None = None) -> float:
         """Rupees Claude cost in the last 24 hours: for everyone, or for this person's whole team."""
@@ -561,6 +578,60 @@ class Accounts:
             c.execute("delete from forwards where chat_id = ? and message_id = ?", (chat_id, message_id))
 
     # ------------------------------------------------------------ owner's numbers
+
+    def record_reading(self, status: str, bank: str | None, self_fixed: str, now: int, tried: bool = False) -> None:
+        """How one statement was read. `self_fixed`: what Claude's last step put right; `tried`: it did not help."""
+        good = status in READ
+        with self._write() as c:
+            _count(c, now, "reading", status)
+            if bank:
+                _count(c, now, "bank made" if good else "bank failed", bank[:60])
+            if self_fixed or tried:
+                _count(c, now, "fix", "saved" if self_fixed.startswith("saved fix") else "claude" if self_fixed else "failed")
+
+    def numbers(self, since: int, first_day: str, today: str, days: list[tuple[str, int, int]]) -> dict:
+        """One period of the owner's page (numbers.py). since and first_day: the same moment, for what has a time and what
+        is counted by day. days: (day, from, until) of the chart."""
+        with closing(self._connect()) as c:
+            one = lambda sql, *args: c.execute(sql, args).fetchone()[0] or 0
+            by = lambda kind: dict(c.execute("select name, sum(n) from numbers where kind = ? and day >= ? group by 1", (kind, first_day)))
+            read, made, failed, fix = by("reading"), by("bank made"), by("bank failed"), by("fix")
+            bad = {name: n for name, n in read.items() if name not in READ}
+            bad_on = dict(c.execute(f"select day, sum(n) from numbers where kind = 'reading' and name not in ({','.join('?' * len(READ))}) "
+                                    "group by 1", READ))
+            plans = c.execute("select coalesce(nullif(plan, ''), ?), count(*), sum(amount) from payment_links where state = 'paid' and paid_at >= ? "
+                              "group by 1 order by 3 desc, 1", (DEFAULT_PLAN, since)).fetchall()
+            return {
+                "reports": {"made": one("select count(*) from reports where at >= ?", since), "check": read.get("check", 0),
+                            "suspicious": read.get("suspicious", 0), "failed": sum(bad.values())},
+                "reasons": [{"name": k, "count": n} for k, n in sorted(bad.items(), key=lambda x: (-x[1], x[0]))],
+                "banks": [{"name": b, "made": made.get(b, 0), "failed": failed.get(b, 0)} for b in sorted(
+                    made.keys() | failed.keys(), key=lambda b: (-made.get(b, 0) - failed.get(b, 0), b))][:50],
+                "days": [{"day": day, "made": one("select count(*) from reports where at >= ? and at < ?", start, end),
+                          "failed": bad_on.get(day, 0)} for day, start, end in days],
+                "people": {"signUps": one("select count(*) from visitors where first_seen >= ?", since), "signIns": None,
+                           "active": one("select count(distinct tg_id) from reports where at >= ?", since)},
+                "money": {"paise": sum(p for _, _, p in plans), "plans": [{"plan": k, "payments": n, "paise": p} for k, n, p in plans]},
+                "claude": {"paise": sum(by("claude paise").values()),
+                           "todayPaise": one("select sum(n) from numbers where kind = 'claude paise' and day = ?", today)},
+                "fixes": {how: fix.get(how, 0) for how in ("claude", "saved", "failed")},
+                "workerAt": None,
+            }
+
+    def customers(self, now: int) -> list[tuple]:
+        """(Telegram id, plan, reports left, reports made, paise paid, last report) for each buyer and everyone who made a report;
+        a team counts under its buyer. The last active first."""
+        with closing(self._connect()) as c:
+            made = {who: (n, last) for who, n, last in c.execute(
+                "select coalesce(m.buyer_id, r.tg_id), count(*), max(r.at) from reports r left join team_members m on m.member_id = r.tg_id group by 1")}
+            paid = dict(c.execute("select tg_id, sum(amount) from payment_links where state = 'paid' group by 1"))
+            known = made.keys() | paid.keys() | {who for who, in c.execute("select tg_id from users where paid_until is not null")}
+            out = []
+            for who in sorted(known, key=lambda w: (-made.get(w, (0, 0))[1], w))[:500]:
+                acc = self._access(c, who, now)
+                out.append((who, (acc.plan or DEFAULT_PLAN) if acc.active else None, acc.reports_left if acc.active else 0,
+                            made.get(who, (0, 0))[0], paid.get(who, 0), made.get(who, (0, 0))[1]))
+            return out
 
     @staticmethod
     def _reports_by_customer(c, today_start: int, week: int):

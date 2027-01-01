@@ -64,7 +64,7 @@ from telegram.constants import ChatAction
 from telegram.error import BadRequest, Forbidden, NetworkError, TelegramError, TimedOut
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
-from analyser import safety, service
+from analyser import numbers, safety, service
 from analyser.accounts import (DEFAULT_PLAN, HOUR, PERSON, PERSON_PRICE_INR, PLANS, RENEW_WINDOW_DAYS, TEAM_INCLUDED,
                                WRONG_FILES, Accounts, Plan, buyable, is_upgrade, plan_of, price_paise)
 from analyser.excel import is_excel
@@ -92,6 +92,7 @@ SESSION_IDLE = 3600  # seconds: statements nobody touched for an hour are delete
 FORWARD_KEEP = 47 * 3600
 FORWARD_GRACE = 3600  # past its time by this much, Telegram's 48 hours are over: stop trying
 IST = timezone(timedelta(hours=5, minutes=30))
+NUMBERS_EVERY = 300  # seconds: the owner's page on the website (numbers.py)
 AI_DAILY_CAP = 30  # hidden safety ceiling on Claude readings per team (or buyer) a day; owners have no limit
 AI_RUPEES_A_PERSON = 100  # the same in rupees, and for all customers together: .env can set another figure. Above it a
 AI_RUPEES_A_DAY = 300  # statement is read without Claude, and one that needs Claude goes to the owner
@@ -761,7 +762,7 @@ async def send_reminders(app) -> None:
 async def _billing_loop(app) -> None:
     """Every minute: payments and reminders (when payments are on), deleting idle statements and old forwards."""
     while True:
-        for job in (check_payments, send_reminders, delete_forwards):
+        for job in (check_payments, send_reminders, delete_forwards, write_numbers):
             try:
                 await job(app)
             except Exception as e:
@@ -1035,6 +1036,25 @@ def _say_new_format(update: Update, loop):
     return on_call
 
 
+def _count_reading(context: ContextTypes.DEFAULT_TYPE, outcome: service.FileOutcome) -> None:
+    """For the owner's page (numbers.py). One waiting for its password is not counted yet."""
+    accounts: Accounts | None = context.application.bot_data.get("accounts")
+    if accounts is None or outcome.status in (service.NEEDS_PASSWORD, service.WRONG_PASSWORD):
+        return
+    try:
+        bank = outcome.loaded.statement.bank if outcome.loaded else None
+        accounts.record_reading(outcome.status, None if bank == service.UNKNOWN else bank, outcome.self_fixed, now(), bool(outcome.notes))
+    except Exception as e:  # noqa: BLE001 - a number must never cost anyone their report
+        log.error("reading not counted: %s", type(e).__name__)
+
+
+async def write_numbers(app) -> None:
+    accounts = app.bot_data.get("accounts")
+    if accounts is not None and now() - app.bot_data.get("numbers_at", 0) >= NUMBERS_EVERY:
+        app.bot_data["numbers_at"] = now()
+        await asyncio.to_thread(numbers.write, accounts, now(), _rupees("AI_RUPEES_A_DAY", AI_RUPEES_A_DAY))
+
+
 async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, password: str | None,
                 remembered: bool = False) -> None:
     s = session_of(context)
@@ -1070,6 +1090,7 @@ async def _read(update: Update, context: ContextTypes.DEFAULT_TYPE, path: Path, 
             accounts.record_ai_cost(user_id, purse.inr, now())
         return outcome
     outcome = await _with_progress(update, "reading the statement", read())
+    _count_reading(context, outcome)
     name = s.shown(outcome.name)
     number = Path(outcome.name).stem
     pos = f" ({number} of {s.count})" if s.count > 1 and number.isdigit() else ""
